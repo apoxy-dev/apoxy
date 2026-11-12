@@ -5,6 +5,7 @@ package host
 import (
 	"context"
 	"errors"
+	"net"
 	"testing"
 
 	"github.com/apoxy-dev/apoxy/pkg/sandbox"
@@ -223,6 +224,14 @@ func TestResidentHost_ApplyEgress(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "newer generation closes open flows that it denies",
+			run:  applyClosesDeniedFlows(2),
+		},
+		{
+			name: "equal generation closes open flows that it denies",
+			run:  applyClosesDeniedFlows(1),
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -290,4 +299,30 @@ func TestResidentHost_ApplyEgress(t *testing.T) {
 			t.Errorf("ApplyEgress after Stop = %v; want ErrNotFound", err)
 		}
 	})
+}
+
+// applyClosesDeniedFlows opens flows under a policy at generation 1, applies a
+// narrower policy at gen2, and checks that only the denied flow closes.
+func applyClosesDeniedFlows(gen2 uint64) func(t *testing.T, h *ResidentHost, ec *egressCore) {
+	return func(t *testing.T, h *ResidentHost, ec *egressCore) {
+		both := allowCIDRs("203.0.113.0/24", "198.51.100.0/24")
+		if _, err := h.ApplyEgress(EgressApply{Services: both, Generation: 1}); err != nil {
+			t.Fatalf("ApplyEgress: %v", err)
+		}
+		echoAddr := startEcho(t)
+		h.mu.Lock()
+		b := h.bridge
+		h.mu.Unlock()
+		b.dial = func(_ context.Context, network, addr string) (net.Conn, error) { return net.Dial("tcp", echoAddr) }
+		denied, allowA := openBridgeFlow(t, b, "203.0.113.5:80", "")
+		kept, allowB := openBridgeFlow(t, b, "198.51.100.7:80", "")
+		if !allowA || !allowB {
+			t.Fatalf("verdicts = (%v, %v); want both allowed", allowA, allowB)
+		}
+		if _, err := h.ApplyEgress(EgressApply{Services: allowCIDRs("198.51.100.0/24"), Generation: gen2}); err != nil {
+			t.Fatalf("ApplyEgress: %v", err)
+		}
+		assertFlowClosed(t, denied)
+		assertFlowOpen(t, kept)
+	}
 }

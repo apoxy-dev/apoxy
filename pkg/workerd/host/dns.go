@@ -58,5 +58,11 @@ func (h *ResidentHost) ApplyDNS(apply DNSApply) (uint64, error) {
 	// The resident can be torn down between the check above and the apply;
 	// applyDNS then fails ErrNotFound on the dropped state, which the gRPC
 	// layer maps to a retryable Unavailable.
-	return ec.applyDNS(h.id, apply)
+	gen, err := ec.applyDNS(h.id, apply)
+	if err != nil {
+		return 0, err
+	}
+	// The bindings set the SSRF carve-out, so a removed binding can deny open flows.
+	h.closeDeniedFlows()
+	return gen, nil
 }

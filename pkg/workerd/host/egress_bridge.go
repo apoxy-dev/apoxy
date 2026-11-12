@@ -70,14 +70,14 @@ type egressBridge struct {
 	// dial opens the upstream (direct) connection; a seam so tests can inject a
 	// fake upstream without a reachable non-local destination. Defaults to
 	// dialDirect.
-	dial func(network, addr string) (net.Conn, error)
+	dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// dialOverlay opens upstream connections to the resident's own project
 	// VPC-service destinations from inside the project's VPC netns, where the
 	// VTEP TUN and its overlay routes live. VPCService bindings are the only
 	// ones that grant overlay reachability, so every carve-out-admitted ULA
 	// dst is a VPC-service member and routes here. nil when the resident has
 	// no overlay netns configured. Also an injectable seam for tests.
-	dialOverlay func(network, addr string) (net.Conn, error)
+	dialOverlay func(ctx context.Context, network, addr string) (net.Conn, error)
 
 	// ctx is cancelled by close() on resident teardown. In-flight splices watch
 	// it so a half-closed-idle flow is reaped promptly instead of pinning its
@@ -85,13 +85,11 @@ type egressBridge struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	// cache memoizes the merged policy for a config generation so the
-	// per-Service planes aren't re-merged on every connection. Generation is
-	// monotonic and a given generation always maps to the same recorded state
-	// (applyEgress is idempotent), so it is a sound cache key.
+	// cache memoizes the merged policy for a state revision so the
+	// per-Service planes aren't re-merged on every connection.
 	mu       sync.Mutex
 	cacheSet bool
-	cacheGen uint64
+	cacheRev uint64
 	cachePol *sandbox.Policy
 	cacheBk  []sandbox.BackendListener
 
@@ -105,6 +103,51 @@ type egressBridge struct {
 	// attacker at the cap would otherwise turn the log stream itself into the
 	// next resource to exhaust.
 	overCapLogAt atomic.Int64
+
+	// flowMu guards open and policyEpoch. Each policy change increments
+	// policyEpoch, so a flow that read the old state reads it again.
+	flowMu      sync.Mutex
+	open        map[*egressFlow]struct{}
+	policyEpoch uint64
+}
+
+// egressFlow is one bridged flow: its target, the cancel that stops its dial,
+// and the conns that close closes.
+type egressFlow struct {
+	dst     netip.AddrPort
+	dstName string
+	cancel  context.CancelFunc
+
+	mu     sync.Mutex
+	closed bool
+	conns  []net.Conn
+}
+
+// track adds c to the conns of f. If f is already closed, it closes c and
+// returns false.
+func (f *egressFlow) track(c net.Conn) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.closed {
+		_ = c.Close()
+		return false
+	}
+	f.conns = append(f.conns, c)
+	return true
+}
+
+// close stops f before it returns: it cancels a dial in progress and closes
+// the conns, which also stops the splice.
+func (f *egressFlow) close() {
+	f.cancel()
+	f.mu.Lock()
+	f.closed = true
+	conns := f.conns
+	f.conns = nil
+	f.mu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
 }
 
 // startEgressBridge binds a loopback TCP listener for a resident's egress and
@@ -148,8 +191,8 @@ func startEgressBridge(id sandbox.SandboxID, lookup egressStateLookup, overlayAl
 		maxFlows: maxConcurrentEgressFlows,
 	}
 	if overlayNetnsPath != "" {
-		b.dialOverlay = func(network, addr string) (net.Conn, error) {
-			conn, err := apoxynetns.DialTimeout(overlayNetnsPath, network, addr, egressDialTimeout)
+		b.dialOverlay = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := apoxynetns.DialContext(ctx, overlayNetnsPath, network, addr, egressDialTimeout)
 			if err != nil && errors.Is(err, fs.ErrNotExist) {
 				// The VPC netns may lawfully not exist (yet): the VTEP creates
 				// it with the project's first network session, and clusters
@@ -160,7 +203,7 @@ func startEgressBridge(id sandbox.SandboxID, lookup egressStateLookup, overlayAl
 				// admitted by the carve-out before any dialing).
 				b.log.Debug("VPC netns absent; dialing overlay dst from the pod netns",
 					"netns", overlayNetnsPath, "dst", addr)
-				return b.dial(network, addr)
+				return b.dial(ctx, network, addr)
 			}
 			return conn, err
 		}
@@ -171,8 +214,8 @@ func startEgressBridge(id sandbox.SandboxID, lookup egressStateLookup, overlayAl
 
 // dialDirect is the production upstream dialer: a plain TCP dial with a bounded
 // connect timeout.
-func dialDirect(network, addr string) (net.Conn, error) {
-	return net.DialTimeout(network, addr, egressDialTimeout)
+func dialDirect(ctx context.Context, network, addr string) (net.Conn, error) {
+	return (&net.Dialer{Timeout: egressDialTimeout}).DialContext(ctx, network, addr)
 }
 
 // addr is the loopback listen address handed to the resident as EgressHostAddr.
@@ -263,48 +306,29 @@ func (b *egressBridge) handleConn(conn net.Conn) {
 		log = log.With("dst.name", dstName)
 	}
 
-	deny := func() { _ = egresswire.WriteEgressVerdict(conn, false) }
-
-	// SSRF: the guest must never reach the worker/host itself through the
-	// bridge (loopback, the host's own interface IPs, link-local, etc.).
-	if reason := b.filter.deny(dst); reason != "" {
-		log.Warn("Denied egress to a worker-local destination", "reason", reason)
-		deny()
+	// f.close stops this flow on resident teardown, or when a new policy
+	// denies it (closeDeniedFlows). flowCtx stops its dial.
+	flowCtx, cancelFlow := context.WithCancel(b.ctx)
+	defer cancelFlow()
+	f := &egressFlow{dst: dst, dstName: dstName, cancel: cancelFlow}
+	f.track(conn)
+	if reason := b.admit(f); reason != "" {
+		log.Warn("Denied egress flow", "reason", reason)
+		_ = egresswire.WriteEgressVerdict(conn, false)
 		return
 	}
-
-	st, ok := b.lookup(b.id)
-	if !ok {
-		log.Warn("Denied egress: no recorded egress state for resident")
-		deny()
-		return
-	}
-	policy, backends := b.resolvePolicy(st)
-
-	// dstName is the hostname the worker resolved dst from (bound by the Sentry
-	// DNS forwarder), or "" for a literal-IP flow or a DNS-cache miss.
-	// Hostname-based rules match on it; CIDR rules and allow-all match regardless.
-	if !policy.Allow(dst, "TCP", dstName) {
-		log.Warn("Denied egress by policy")
-		deny()
-		return
-	}
-
-	if backend := sandbox.PickBackend(backends, dst.Port()); backend != nil {
-		// Routing through an EgressGateway (Envoy MITM) requires the enriched
-		// PROXY-v2 identity frame the gateway expects; that path is the next
-		// increment. Fail closed rather than dial the gateway without it.
-		log.Warn("Denied egress: gateway routing not yet implemented",
-			"backend", backend.Name, "backend.addr", backend.Addr)
-		deny()
-		return
-	}
+	defer b.removeFlow(f)
+	stop := context.AfterFunc(b.ctx, f.close)
+	defer stop()
 
 	// The verdict is the policy decision, sent before the upstream dial so the
 	// guest's handshake completes without waiting on a (possibly slow) remote
 	// connect. An upstream dial failure after an allow verdict surfaces to the
 	// guest as an established-then-closed connection, same as any upstream
-	// failure mid-flow.
+	// failure mid-flow. A flow closed by a new policy gets no allow verdict.
+	if flowCtx.Err() != nil {
+		return
+	}
 	if err := egresswire.WriteEgressVerdict(conn, true); err != nil {
 		log.Warn("Failed to write egress allow verdict", "error", err)
 		return
@@ -319,40 +343,117 @@ func (b *egressBridge) handleConn(conn net.Conn) {
 	if b.dialOverlay != nil && tunnet.ULAPrefix().Contains(dst.Addr().Unmap()) {
 		dial = b.dialOverlay
 	}
-	upstream, err := dial("tcp", dst.String())
+	upstream, err := dial(flowCtx, "tcp", dst.String())
 	if err != nil {
-		log.Warn("Egress direct dial failed", "error", err)
+		if flowCtx.Err() == nil {
+			log.Warn("Egress direct dial failed", "error", err)
+		}
 		return
 	}
 	defer upstream.Close()
+	if !f.track(upstream) {
+		return
+	}
 	log.Debug("Bridged egress flow (direct)")
 
-	// Reap this flow on resident teardown: closing both conns unblocks the
-	// splice's blocked io.Copy so a half-closed-idle flow doesn't pin its
-	// goroutine + fds until the guest side happens to close. AfterFunc's stop()
-	// deregisters the hook on the normal completion path. (We keep the manual
-	// half-closing splice rather than contextio.SpliceContext, which cancels the
-	// peer direction shortly after either side EOFs and would truncate a
-	// half-duplex response.)
-	stop := context.AfterFunc(b.ctx, func() {
-		_ = conn.Close()
-		_ = upstream.Close()
-	})
-	defer stop()
-
+	// f.close closes both conns, which stops the splice. The manual half-closing
+	// splice (not contextio.SpliceContext) keeps half-duplex responses whole.
 	spliceConns(conn, r, upstream)
 }
 
+// admit returns "" and records f as open when the egress state allows it, else
+// the deny reason. A policy change during the check causes a new check.
+func (b *egressBridge) admit(f *egressFlow) string {
+	b.flowMu.Lock()
+	epoch := b.policyEpoch
+	b.flowMu.Unlock()
+	for {
+		st, ok := b.lookup(b.id)
+		reason := b.denyReason(st, ok, f.dst, f.dstName)
+		b.flowMu.Lock()
+		if b.policyEpoch == epoch {
+			if reason == "" {
+				if b.open == nil {
+					b.open = make(map[*egressFlow]struct{})
+				}
+				b.open[f] = struct{}{}
+			}
+			b.flowMu.Unlock()
+			return reason
+		}
+		epoch = b.policyEpoch
+		b.flowMu.Unlock()
+	}
+}
+
+// removeFlow forgets f when its flow ends.
+func (b *egressBridge) removeFlow(f *egressFlow) {
+	b.flowMu.Lock()
+	delete(b.open, f)
+	b.flowMu.Unlock()
+}
+
+// closeDeniedFlows closes each open flow that the current egress state does
+// not allow. Call it after each change to the recorded egress state.
+func (b *egressBridge) closeDeniedFlows() {
+	if b == nil {
+		return
+	}
+	b.flowMu.Lock()
+	defer b.flowMu.Unlock()
+	b.policyEpoch++
+	st, ok := b.lookup(b.id)
+	closed := 0
+	for f := range b.open {
+		if b.denyReason(st, ok, f.dst, f.dstName) == "" {
+			continue
+		}
+		f.close()
+		delete(b.open, f)
+		closed++
+	}
+	if closed > 0 {
+		b.log.Info("Closed open egress flows that the new egress policy denies", "flows", closed)
+	}
+}
+
+// denyReason returns "" when the looked-up state allows a flow to dst, else the
+// deny reason. New and open flows both use this check.
+func (b *egressBridge) denyReason(st EgressState, ok bool, dst netip.AddrPort, dstName string) string {
+	// SSRF: the guest must never reach the worker/host itself through the
+	// bridge (loopback, the host's own interface IPs, link-local, etc.).
+	if reason := b.filter.deny(dst); reason != "" {
+		return "worker-local destination: " + reason
+	}
+	if !ok {
+		return "no recorded egress state for resident"
+	}
+	policy, backends := b.resolvePolicy(st)
+	// dstName is the hostname the worker resolved dst from (bound by the Sentry
+	// DNS forwarder), or "" for a literal-IP flow or a DNS-cache miss.
+	// Hostname-based rules match on it; CIDR rules and allow-all match regardless.
+	if !policy.Allow(dst, "TCP", dstName) {
+		return "policy"
+	}
+	// Routing through an EgressGateway (Envoy MITM) requires the enriched
+	// PROXY-v2 identity frame the gateway expects; that path is the next
+	// increment. Fail closed rather than dial the gateway without it.
+	if backend := sandbox.PickBackend(backends, dst.Port()); backend != nil {
+		return "gateway routing not yet implemented (backend " + backend.Name + ")"
+	}
+	return ""
+}
+
 // resolvePolicy returns the merged resident-wide policy and backend set for a
-// recorded state, memoized by generation.
+// recorded state, memoized by state revision.
 func (b *egressBridge) resolvePolicy(st EgressState) (*sandbox.Policy, []sandbox.BackendListener) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.cacheSet && b.cacheGen == st.Generation {
+	if b.cacheSet && b.cacheRev == st.revision {
 		return b.cachePol, b.cacheBk
 	}
 	pol, bk := mergeResidentEgress(st)
-	b.cacheSet, b.cacheGen, b.cachePol, b.cacheBk = true, st.Generation, pol, bk
+	b.cacheSet, b.cacheRev, b.cachePol, b.cacheBk = true, st.revision, pol, bk
 	return pol, bk
 }
 

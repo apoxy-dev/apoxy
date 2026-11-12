@@ -12,6 +12,7 @@
 package netns
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -129,6 +130,12 @@ var dialSlots = make(chan struct{}, maxConcurrentDials)
 // At most maxConcurrentDials run at once; a call that cannot acquire a slot
 // within timeout fails, so total latency is bounded by 2×timeout.
 func DialTimeout(nsPath, network, addr string, timeout time.Duration) (net.Conn, error) {
+	return DialContext(context.Background(), nsPath, network, addr, timeout)
+}
+
+// DialContext is DialTimeout that also stops the slot wait and the connect
+// when ctx is done.
+func DialContext(ctx context.Context, nsPath, network, addr string, timeout time.Duration) (net.Conn, error) {
 	select {
 	case dialSlots <- struct{}{}:
 	default:
@@ -138,6 +145,8 @@ func DialTimeout(nsPath, network, addr string, timeout time.Duration) (net.Conn,
 		case dialSlots <- struct{}{}:
 		case <-t.C:
 			return nil, fmt.Errorf("timed out waiting for a netns dial slot (%d in flight)", maxConcurrentDials)
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
 	}
 	defer func() { <-dialSlots }()
@@ -150,7 +159,7 @@ func DialTimeout(nsPath, network, addr string, timeout time.Duration) (net.Conn,
 	var conn net.Conn
 	if err := Do(ns, func() error {
 		var derr error
-		conn, derr = net.DialTimeout(network, addr, timeout)
+		conn, derr = (&net.Dialer{Timeout: timeout}).DialContext(ctx, network, addr)
 		return derr
 	}); err != nil {
 		// Do fails after a successful dial when the namespace restore fails;

@@ -62,5 +62,19 @@ func (h *ResidentHost) ApplyEgress(apply EgressApply) (uint64, error) {
 	// The resident can be torn down between the check above and the apply;
 	// applyEgress then fails ErrNotFound on the dropped state, which the
 	// gRPC layer maps to a retryable Unavailable.
-	return ec.applyEgress(h.id, apply)
+	gen, err := ec.applyEgress(h.id, apply)
+	if err != nil {
+		return 0, err
+	}
+	h.closeDeniedFlows()
+	return gen, nil
+}
+
+// closeDeniedFlows closes the resident's open egress flows that the current
+// recorded state does not allow.
+func (h *ResidentHost) closeDeniedFlows() {
+	h.mu.Lock()
+	br := h.bridge
+	h.mu.Unlock()
+	br.closeDeniedFlows()
 }

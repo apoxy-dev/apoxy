@@ -27,6 +27,9 @@ type EgressState struct {
 	// and can never report a generation whose config was dropped with the old
 	// sandbox.
 	Generation uint64
+	// revision counts accepted Services changes. The bridge caches its merged
+	// policy by it, because an apply at an equal Generation can change Services.
+	revision uint64
 
 	// DNSZones and DNSBindings are the resident's VPC name plane (the
 	// DNSConfig/ApplyDNS push): the zones its DNS listener answers
@@ -125,6 +128,7 @@ func (c *egressCore) SetServiceEgress(id sandbox.SandboxID, services []sandbox.S
 		return err
 	}
 	st.Services = services
+	st.revision++
 	return nil
 }
 
@@ -163,6 +167,7 @@ func (c *egressCore) applyEgress(id sandbox.SandboxID, apply EgressApply) (uint6
 	st.Services = append([]sandbox.ServiceEgress(nil), apply.Services...)
 	st.InvocationID = apply.InvocationID
 	st.Generation = apply.Generation
+	st.revision++
 	return apply.Generation, nil
 }
 

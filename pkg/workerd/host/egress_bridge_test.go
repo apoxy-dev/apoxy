@@ -6,10 +6,12 @@ package host
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
 	"net/netip"
+	"sync"
 	"testing"
 	"time"
 
@@ -126,9 +128,9 @@ func startEcho(t *testing.T) string {
 	return ln.Addr().String()
 }
 
-// newTestBridge builds a bridge with an injected upstream dialer and starts it.
-// overlayAllow is the SSRF carve-out membership predicate (nil for none).
-func newTestBridge(t *testing.T, lookup egressStateLookup, overlayAllow func(netip.Addr) bool, dial func(string, string) (net.Conn, error)) *egressBridge {
+// newTestBridge starts a bridge with an injected upstream dialer, an SSRF
+// carve-out predicate (nil for none), and opts applied before it serves.
+func newTestBridge(t *testing.T, lookup egressStateLookup, overlayAllow func(netip.Addr) bool, dial func(context.Context, string, string) (net.Conn, error), opts ...func(*egressBridge)) *egressBridge {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -145,6 +147,9 @@ func newTestBridge(t *testing.T, lookup egressStateLookup, overlayAllow func(net
 		ctx:      ctx,
 		cancel:   cancel,
 		maxFlows: maxConcurrentEgressFlows,
+	}
+	for _, opt := range opts {
+		opt(b)
 	}
 	go b.serve()
 	t.Cleanup(func() { _ = b.close() })
@@ -165,7 +170,7 @@ func TestEgressBridge(t *testing.T) {
 
 	t.Run("allow direct splices through", func(t *testing.T) {
 		dialCh := make(chan string, 1)
-		b := newTestBridge(t, allowAllLookup, nil, func(network, addr string) (net.Conn, error) {
+		b := newTestBridge(t, allowAllLookup, nil, func(_ context.Context, network, addr string) (net.Conn, error) {
 			dialCh <- addr
 			return net.Dial("tcp", echoAddr)
 		})
@@ -258,7 +263,7 @@ func TestEgressBridge(t *testing.T) {
 	for _, tc := range denyCases {
 		t.Run("deny: "+tc.name, func(t *testing.T) {
 			dialCh := make(chan string, 1)
-			b := newTestBridge(t, tc.lookup, nil, func(network, addr string) (net.Conn, error) {
+			b := newTestBridge(t, tc.lookup, nil, func(_ context.Context, network, addr string) (net.Conn, error) {
 				dialCh <- addr
 				return net.Dial("tcp", echoAddr)
 			})
@@ -302,10 +307,9 @@ func TestEgressBridge_FlowCap(t *testing.T) {
 	const goodDst = "203.0.113.5:80"
 	src := netip.MustParseAddrPort("10.200.0.6:40000")
 
-	b := newTestBridge(t, allowAllLookup, nil, func(network, addr string) (net.Conn, error) {
+	b := newTestBridge(t, allowAllLookup, nil, func(_ context.Context, network, addr string) (net.Conn, error) {
 		return net.Dial("tcp", echoAddr)
-	})
-	b.maxFlows = 2
+	}, func(b *egressBridge) { b.maxFlows = 2 })
 
 	openFlow := func() net.Conn {
 		t.Helper()
@@ -533,7 +537,7 @@ func TestEgressBridge_HostnamePolicy(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			dialCh := make(chan string, 1)
-			b := newTestBridge(t, lookup, nil, func(network, addr string) (net.Conn, error) {
+			b := newTestBridge(t, lookup, nil, func(_ context.Context, network, addr string) (net.Conn, error) {
 				dialCh <- addr
 				return net.Dial("tcp", echoAddr)
 			})
@@ -584,7 +588,7 @@ func TestEgressBridge_OverlayAllowsOwnProject(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			dialCh := make(chan string, 1)
-			b := newTestBridge(t, allowAllLookup, overlayAllow, func(network, addr string) (net.Conn, error) {
+			b := newTestBridge(t, allowAllLookup, overlayAllow, func(_ context.Context, network, addr string) (net.Conn, error) {
 				dialCh <- addr
 				return net.Dial("tcp", echoAddr)
 			})
@@ -639,12 +643,12 @@ func TestEgressBridge_OverlayDialerSelection(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			directCh := make(chan string, 1)
 			overlayCh := make(chan string, 1)
-			b := newTestBridge(t, allowAllLookup, overlayAllow, func(network, addr string) (net.Conn, error) {
+			b := newTestBridge(t, allowAllLookup, overlayAllow, func(_ context.Context, network, addr string) (net.Conn, error) {
 				directCh <- addr
 				return net.Dial("tcp", echoAddr)
 			})
 			if tc.withOverlay {
-				b.dialOverlay = func(network, addr string) (net.Conn, error) {
+				b.dialOverlay = func(_ context.Context, network, addr string) (net.Conn, error) {
 					overlayCh <- addr
 					return net.Dial("tcp", echoAddr)
 				}
@@ -674,6 +678,269 @@ func TestEgressBridge_OverlayDialerSelection(t *testing.T) {
 				t.Fatalf("bridge used the wrong dialer for %q (dialed %q); want the %s dialer", tc.dst, got, wantName)
 			case <-time.After(3 * time.Second):
 				t.Fatal("bridge never dialed upstream")
+			}
+		})
+	}
+}
+
+// fakeEgressState is an egress state lookup that a test can change. When hold
+// is armed, the next lookup returns the state from its start only after release.
+type fakeEgressState struct {
+	mu      sync.Mutex
+	st      EgressState
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (f *fakeEgressState) lookup(sandbox.SandboxID) (EgressState, bool) {
+	f.mu.Lock()
+	st, entered, release := f.st, f.entered, f.release
+	f.entered, f.release = nil, nil
+	f.mu.Unlock()
+	if entered != nil {
+		close(entered)
+		<-release
+	}
+	return st, true
+}
+
+// set replaces the Services at the same Generation, as an equal-generation
+// applyEgress does.
+func (f *fakeEgressState) set(services []sandbox.ServiceEgress) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.st = EgressState{Services: services, Generation: f.st.Generation, revision: f.st.revision + 1}
+}
+
+// hold makes the next lookup wait for release, and returns both channels.
+func (f *fakeEgressState) hold() (entered, release chan struct{}) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.entered, f.release = make(chan struct{}), make(chan struct{})
+	return f.entered, f.release
+}
+
+// allowRules is one deny-default Service plane with the given rules.
+func allowRules(rules ...sandbox.Rule) []sandbox.ServiceEgress {
+	return []sandbox.ServiceEgress{{Service: "s", Policy: &sandbox.Policy{DefaultDeny: true, Rules: rules}}}
+}
+
+// allowCIDRs is one deny-default Service plane that allows the given CIDRs.
+func allowCIDRs(cidrs ...string) []sandbox.ServiceEgress {
+	if len(cidrs) == 0 {
+		return allowRules()
+	}
+	return allowRules(sandbox.Rule{DestinationCIDRs: cidrs})
+}
+
+// dialBridgeFlow opens a guest flow to dst (bound to dstName) and returns the
+// conn, the verdict, and the verdict read error.
+func dialBridgeFlow(t *testing.T, b *egressBridge, dst, dstName string) (net.Conn, bool, error) {
+	c, err := net.Dial("tcp", b.addr())
+	if err != nil {
+		return nil, false, err
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	if err := egresswire.WriteEgressPreamble(c, netip.MustParseAddrPort("10.200.0.6:40000"), netip.MustParseAddrPort(dst), dstName); err != nil {
+		return nil, false, err
+	}
+	_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	allow, err := egresswire.ReadEgressVerdict(c)
+	return c, allow, err
+}
+
+// openBridgeFlow is dialBridgeFlow that fails the test on an error.
+func openBridgeFlow(t *testing.T, b *egressBridge, dst, dstName string) (net.Conn, bool) {
+	t.Helper()
+	c, allow, err := dialBridgeFlow(t, b, dst, dstName)
+	if err != nil {
+		t.Fatalf("open flow to %s: %v", dst, err)
+	}
+	return c, allow
+}
+
+// assertFlowOpen checks that bytes still go through the flow to the echo upstream.
+func assertFlowOpen(t *testing.T, c net.Conn) {
+	t.Helper()
+	_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+	if _, err := c.Write([]byte("ping")); err != nil {
+		t.Fatalf("write on open flow: %v", err)
+	}
+	buf := make([]byte, 4)
+	if _, err := io.ReadFull(c, buf); err != nil || string(buf) != "ping" {
+		t.Fatalf("echo on open flow = (%q, %v); want ping", buf, err)
+	}
+}
+
+// assertFlowClosed checks that the bridge closed the flow: a read ends with
+// EOF or an error, and no echo comes back.
+func assertFlowClosed(t *testing.T, c net.Conn) {
+	t.Helper()
+	_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+	_, _ = c.Write([]byte("ping"))
+	buf := make([]byte, 4)
+	n, err := io.ReadFull(c, buf)
+	if err == nil {
+		t.Fatalf("flow still open: read %q; want the bridge to close it", buf[:n])
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		t.Fatalf("flow still open: read timed out; want the bridge to close it")
+	}
+}
+
+func TestEgressBridge_PolicyChangeClosesDeniedFlows(t *testing.T) {
+	const (
+		dstA = "203.0.113.5:80"
+		dstB = "198.51.100.7:80"
+	)
+	tcp := func(start, end int32) sandbox.Rule {
+		return sandbox.Rule{Protocol: "TCP", Ports: []sandbox.PortRange{{Start: start, End: end}}}
+	}
+	host := func(names ...string) sandbox.Rule { return sandbox.Rule{DestinationHostnames: names} }
+	allowAll := sandbox.ServiceEgress{Service: "open"}
+	denyB := sandbox.ServiceEgress{Service: "locked", Policy: &sandbox.Policy{DefaultDeny: true,
+		Rules: []sandbox.Rule{{DestinationCIDRs: []string{"198.51.100.0/24"}}}}}
+
+	cases := []struct {
+		name      string
+		old, new  []sandbox.ServiceEgress
+		dst       string
+		dstName   string
+		duringSet bool // the flow starts while the policy changes
+		wantOpen  bool
+	}{
+		{name: "open flow to a now-denied target is closed", old: allowCIDRs("203.0.113.0/24"), new: allowCIDRs("198.51.100.0/24"), dst: dstA},
+		{name: "open flow under deny-all state is closed", old: allowCIDRs("203.0.113.0/24"), new: nil, dst: dstA},
+		{name: "open flow to a still-allowed target stays", old: allowCIDRs("203.0.113.0/24"), new: allowCIDRs("203.0.113.0/24", "198.51.100.0/24"), dst: dstA, wantOpen: true},
+		{name: "open flow under allow-all stays", old: allowCIDRs("203.0.113.0/24"), new: []sandbox.ServiceEgress{{Service: "s"}}, dst: dstA, wantOpen: true},
+		{name: "other target is not affected", old: allowCIDRs("203.0.113.0/24", "198.51.100.0/24"), new: allowCIDRs("198.51.100.0/24"), dst: dstB, wantOpen: true},
+		{name: "hostname still allowed stays", old: allowRules(host("api.example.com")), new: allowRules(host("api.example.com", "x.example.com")), dst: dstA, dstName: "api.example.com", wantOpen: true},
+		{name: "hostname no longer allowed is closed", old: allowRules(host("api.example.com")), new: allowRules(host("x.example.com")), dst: dstA, dstName: "api.example.com"},
+		{name: "TCP port still allowed stays", old: allowRules(tcp(80, 80)), new: allowRules(tcp(80, 90)), dst: dstA, wantOpen: true},
+		{name: "TCP port no longer allowed is closed", old: allowRules(tcp(80, 80)), new: allowRules(tcp(443, 443)), dst: dstA},
+		{name: "merged: allow-all Service removed closes its flows", old: []sandbox.ServiceEgress{allowAll, denyB}, new: []sandbox.ServiceEgress{denyB}, dst: dstA},
+		{name: "merged: flow the remaining Service allows stays", old: []sandbox.ServiceEgress{allowAll, denyB}, new: []sandbox.ServiceEgress{denyB}, dst: dstB, wantOpen: true},
+		{name: "flow during change to deny gets the new deny", old: allowCIDRs("203.0.113.0/24"), new: allowCIDRs("198.51.100.0/24"), dst: dstA, duringSet: true},
+		{name: "flow during change to allow gets the new allow", old: allowCIDRs("198.51.100.0/24"), new: allowCIDRs("203.0.113.0/24"), dst: dstA, duringSet: true, wantOpen: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			echoAddr := startEcho(t)
+			state := &fakeEgressState{}
+			state.set(tc.old)
+			b := newTestBridge(t, state.lookup, nil, func(_ context.Context, network, addr string) (net.Conn, error) {
+				return net.Dial("tcp", echoAddr)
+			})
+
+			if !tc.duringSet {
+				c, allow := openBridgeFlow(t, b, tc.dst, tc.dstName)
+				if !allow {
+					t.Fatalf("verdict under the old policy = deny; want allow")
+				}
+				assertFlowOpen(t, c)
+				state.set(tc.new)
+				b.closeDeniedFlows()
+				if tc.wantOpen {
+					assertFlowOpen(t, c)
+				} else {
+					assertFlowClosed(t, c)
+				}
+				return
+			}
+
+			// The flow reads the old state, then the policy changes before the
+			// flow records its verdict.
+			entered, release := state.hold()
+			type result struct {
+				c     net.Conn
+				allow bool
+				err   error
+			}
+			done := make(chan result, 1)
+			go func() {
+				c, allow, err := dialBridgeFlow(t, b, tc.dst, tc.dstName)
+				done <- result{c: c, allow: allow, err: err}
+			}()
+			select {
+			case <-entered:
+			case <-time.After(3 * time.Second):
+				t.Fatal("flow never looked up the egress state")
+			}
+			state.set(tc.new)
+			b.closeDeniedFlows()
+			close(release)
+
+			res := <-done
+			if res.err != nil {
+				t.Fatalf("verdict read: %v; want an explicit verdict", res.err)
+			}
+			if res.allow != tc.wantOpen {
+				t.Fatalf("verdict = %v; want %v (the new policy)", res.allow, tc.wantOpen)
+			}
+			if tc.wantOpen {
+				assertFlowOpen(t, res.c)
+			}
+		})
+	}
+}
+
+func TestEgressBridge_PolicyChangeStopsPendingDial(t *testing.T) {
+	const dst = "203.0.113.5:80"
+	cases := []struct {
+		name     string
+		new      []sandbox.ServiceEgress
+		wantOpen bool
+	}{
+		{name: "deny stops the dial in progress", new: allowCIDRs("198.51.100.0/24")},
+		{name: "allow lets the dial finish", new: allowCIDRs("203.0.113.0/24", "198.51.100.0/24"), wantOpen: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			echoAddr := startEcho(t)
+			state := &fakeEgressState{}
+			state.set(allowCIDRs("203.0.113.0/24"))
+			dialing := make(chan struct{})
+			release := make(chan struct{})
+			stopped := make(chan struct{})
+			b := newTestBridge(t, state.lookup, nil, func(ctx context.Context, network, addr string) (net.Conn, error) {
+				close(dialing)
+				select {
+				case <-release:
+					return net.Dial("tcp", echoAddr)
+				case <-ctx.Done():
+					close(stopped)
+					return nil, ctx.Err()
+				}
+			})
+
+			c, allow := openBridgeFlow(t, b, dst, "")
+			if !allow {
+				t.Fatal("verdict under the old policy = deny; want allow")
+			}
+			select {
+			case <-dialing:
+			case <-time.After(3 * time.Second):
+				t.Fatal("bridge never started the upstream dial")
+			}
+			state.set(tc.new)
+			b.closeDeniedFlows()
+
+			if !tc.wantOpen {
+				select {
+				case <-stopped:
+				case <-time.After(3 * time.Second):
+					t.Fatal("dial in progress to a denied target was not stopped")
+				}
+				assertFlowClosed(t, c)
+				return
+			}
+			close(release)
+			assertFlowOpen(t, c)
+			select {
+			case <-stopped:
+				t.Fatal("dial to a still-allowed target was stopped")
+			default:
 			}
 		})
 	}

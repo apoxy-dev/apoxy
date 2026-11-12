@@ -327,3 +327,49 @@ func TestResidentBridge_OverlayCarveOutFollowsPushedBindings(t *testing.T) {
 		t.Error("carve-out survived binding deletion")
 	}
 }
+
+func TestResidentBridge_DNSChangeClosesOverlayFlows(t *testing.T) {
+	const dst = "[fd61:706f:7879:100:0:1::5]:443"
+	cases := []struct {
+		name     string
+		keep     bool // the second push keeps the binding
+		wantOpen bool
+	}{
+		{name: "removed binding closes its flow", keep: false, wantOpen: false},
+		{name: "kept binding keeps its flow", keep: true, wantOpen: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _ := newRunningResident(t, &fakeCore{})
+			if _, err := h.ApplyEgress(EgressApply{Services: []sandbox.ServiceEgress{{Service: "s"}}, Generation: 1}); err != nil {
+				t.Fatalf("ApplyEgress: %v", err)
+			}
+			if _, err := h.ApplyDNS(DNSApply{Zones: []string{"tun.apoxy.net"}, Bindings: testBindings(t), Generation: 1}); err != nil {
+				t.Fatalf("ApplyDNS: %v", err)
+			}
+			echoAddr := startEcho(t)
+			h.mu.Lock()
+			b := h.bridge
+			h.mu.Unlock()
+			b.dial = func(_ context.Context, network, addr string) (net.Conn, error) { return net.Dial("tcp", echoAddr) }
+			c, allow := openBridgeFlow(t, b, dst, "")
+			if !allow {
+				t.Fatal("overlay flow denied while its binding is pushed")
+			}
+			assertFlowOpen(t, c)
+
+			var bindings []vpcdns.Binding
+			if tc.keep {
+				bindings = testBindings(t)
+			}
+			if _, err := h.ApplyDNS(DNSApply{Zones: []string{"tun.apoxy.net"}, Bindings: bindings, Generation: 2}); err != nil {
+				t.Fatalf("ApplyDNS: %v", err)
+			}
+			if tc.wantOpen {
+				assertFlowOpen(t, c)
+			} else {
+				assertFlowClosed(t, c)
+			}
+		})
+	}
+}
