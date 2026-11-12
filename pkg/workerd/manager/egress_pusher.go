@@ -39,15 +39,30 @@ type EgressPusher struct {
 	mu    sync.Mutex
 	gens  map[string]uint64
 	conns map[string]*grpc.ClientConn
+	// servicesGen is the newest generation of a push with Services that may
+	// have landed. While it is set, a failed empty push is retried.
+	servicesGen map[string]uint64
+	// tenantMu serializes the reconciles of one tenant, so that a push never
+	// carries an older compile than the push before it.
+	tenantMu map[string]*tenantLock
+}
+
+// tenantLock is a per-tenant mutex. refs counts its holders and waiters, so
+// the entry is removed when nobody uses it.
+type tenantLock struct {
+	mu   sync.Mutex
+	refs int
 }
 
 // NewEgressPusher returns a pusher over the egress control sockets under
 // egressDir (the same directory the ResidentManager binds them in).
 func NewEgressPusher(egressDir string) *EgressPusher {
 	return &EgressPusher{
-		egressDir: egressDir,
-		gens:      make(map[string]uint64),
-		conns:     make(map[string]*grpc.ClientConn),
+		egressDir:   egressDir,
+		gens:        make(map[string]uint64),
+		conns:       make(map[string]*grpc.ClientConn),
+		servicesGen: make(map[string]uint64),
+		tenantMu:    make(map[string]*tenantLock),
 	}
 }
 
@@ -75,6 +90,7 @@ func (p *EgressPusher) StopTenant(tenant string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	delete(p.gens, tenant)
+	delete(p.servicesGen, tenant)
 	if conn := p.conns[tenant]; conn != nil {
 		_ = conn.Close()
 		delete(p.conns, tenant)
@@ -107,20 +123,23 @@ func (p *EgressPusher) conn(tenant string) (*grpc.ClientConn, error) {
 // apoxy-cloud drives this per engaged project, mirroring
 // ResidentManager.ReconcileWithClient.
 func (p *EgressPusher) ReconcileWithClient(ctx context.Context, tenant string, c client.Client, _ ctrl.Request) (ctrl.Result, error) {
+	defer p.lockTenant(tenant)()
+
 	plan, err := compileFromClient(ctx, c, true)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if len(plan.Services) == 0 {
-		// Nothing serves, so no resident is expected (resident creation is
-		// lazy on the first revision) and there is no state to reset: a
-		// resident that served before is recreated fresh per revision set.
-		return ctrl.Result{}, nil
-	}
+	// With no live Services the push is the empty deny-all state: a resident
+	// that served before stays up and must not keep its last policy.
+	empty := len(plan.Services) == 0
 
 	gen := p.nextGeneration(tenant, 0)
 	applied, err := p.push(ctx, tenant, gen, plan)
 	switch {
+	case status.Code(err) == codes.Unavailable && empty && !p.mayHoldServices(tenant):
+		// No push with Services can have landed, so there is no policy to
+		// clear. A new resident starts with the deny-all state.
+		return ctrl.Result{}, nil
 	case status.Code(err) == codes.Unavailable:
 		// The resident (or its socket) is not up yet, or is being torn down.
 		slog.Debug("Egress push deferred; resident unavailable",
@@ -129,8 +148,12 @@ func (p *EgressPusher) ReconcileWithClient(ctx context.Context, tenant string, c
 	case err != nil:
 		return ctrl.Result{}, fmt.Errorf("pushing egress config: %w", err)
 	case applied > gen:
-		// A newer generation is retained (this process raced itself); lift
-		// the counter past it and re-push once.
+		// A newer generation is retained (the counter was reset), and it can
+		// have Services. Compile again and push past it once.
+		p.markServices(tenant, applied)
+		if plan, err = compileFromClient(ctx, c, true); err != nil {
+			return ctrl.Result{}, err
+		}
 		gen = p.nextGeneration(tenant, applied)
 		if applied, err = p.push(ctx, tenant, gen, plan); err != nil {
 			return ctrl.Result{}, fmt.Errorf("re-pushing egress config past retained generation: %w", err)
@@ -144,9 +167,49 @@ func (p *EgressPusher) ReconcileWithClient(ctx context.Context, tenant string, c
 	return ctrl.Result{}, nil
 }
 
-// push sends one whole-state ApplyEgress to the tenant's resident over its
-// egress control socket.
+// lockTenant locks the tenant's reconcile mutex and returns its unlock.
+func (p *EgressPusher) lockTenant(tenant string) func() {
+	p.mu.Lock()
+	l := p.tenantMu[tenant]
+	if l == nil {
+		l = &tenantLock{}
+		p.tenantMu[tenant] = l
+	}
+	l.refs++
+	p.mu.Unlock()
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		p.mu.Lock()
+		if l.refs--; l.refs == 0 {
+			delete(p.tenantMu, tenant)
+		}
+		p.mu.Unlock()
+	}
+}
+
+// markServices records that a push with Services at gen can have landed.
+func (p *EgressPusher) markServices(tenant string, gen uint64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if gen > p.servicesGen[tenant] {
+		p.servicesGen[tenant] = gen
+	}
+}
+
+func (p *EgressPusher) mayHoldServices(tenant string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.servicesGen[tenant] > 0
+}
+
+// push sends one whole-state ApplyEgress to the tenant's resident. It records
+// a push with Services before sending, and clears that when a newer empty push lands.
 func (p *EgressPusher) push(ctx context.Context, tenant string, gen uint64, plan *EgressPlan) (uint64, error) {
+	if len(plan.Services) > 0 {
+		p.markServices(tenant, gen)
+	}
+
 	conn, err := p.conn(tenant)
 	if err != nil {
 		return 0, fmt.Errorf("dialing egress control socket: %w", err)
@@ -159,6 +222,13 @@ func (p *EgressPusher) push(ctx context.Context, tenant string, gen uint64, plan
 	})
 	if err != nil {
 		return 0, err
+	}
+	if len(plan.Services) == 0 && resp.AppliedGeneration == gen {
+		p.mu.Lock()
+		if p.servicesGen[tenant] < gen {
+			delete(p.servicesGen, tenant)
+		}
+		p.mu.Unlock()
 	}
 	return resp.AppliedGeneration, nil
 }
