@@ -5453,6 +5453,9 @@ export const RESOURCE_SCHEMAS: Record<string, JSONSchema> = {
             },
             "type": "array"
           },
+          "hostname": {
+            "type": "string"
+          },
           "id": {
             "type": "string"
           },

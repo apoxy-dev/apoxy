@@ -445,14 +445,12 @@ export interface components {
             runtime?: components["schemas"]["com.github.apoxy-dev.apoxy.api.compute.v1alpha1.ServiceRuntime"];
         };
         /**
-         * @description ServiceEgress selects how the service's outbound network traffic ("egress") is mediated. Egress is transparent to worker code: there is no binding and no fetch wrapper — a plain fetch() works, subject to the selected gateway's routes and default policy. Enforcement is host-side (sandbox netstack + egress gateway), never inside workerd.
+         * @description ServiceEgress selects how the service's outbound network traffic ("egress") is mediated. Egress is transparent to worker code: there is no binding and no fetch wrapper — a plain fetch() works, subject to the selected gateway's routes and default policy. The host applies gateway policy per project: it allows a flow that any service in the project allows.
          *
          *     Egress is ON by default: an absent block (or an empty gatewayRef) resolves to the project "default" gateway, which is a built-in allow-all unless an EgressGateway named "default" exists (see DefaultEgressGatewayName). Set disabled: true to hard-deny all egress for this service.
-         *
-         *     NOT YET ENFORCED: the egress control/data planes are still landing, and until they do the runtime denies all worker egress regardless of this block. The API is stable; the described semantics take effect when enforcement ships.
          */
         "com.github.apoxy-dev.apoxy.api.compute.v1alpha1.ServiceEgress": {
-            /** @description Disabled hard-denies all egress for this service (globalOutbound is unset in workerd and the sandbox netstack resets any outbound attempt). Mutually exclusive with a non-empty gatewayRef. */
+            /** @description Disabled blocks all egress for this service: fetch(), connect() and WebSocket throw. Mutually exclusive with a non-empty gatewayRef. */
             disabled?: boolean;
             /** @description GatewayRef names the compute.apoxy.dev EgressGateway that mediates this service's outbound traffic. Empty means the project "default" gateway. Existence is not validated at admission; a dangling ref surfaces as the EgressReady=False condition on Service status. */
             gatewayRef?: string;
@@ -1697,6 +1695,29 @@ export interface components {
             /** @description State or province. */
             stateProvince?: string;
         };
+        /** @description DomainCertificateStatus describes the stored certificate that serves a record. */
+        "com.github.apoxy-dev.apoxy.api.core.v1alpha3.DomainCertificateStatus": {
+            /** @description CertificateAuthority is the organization of the issuer. */
+            certificateAuthority?: string;
+            /** @description CommonName is the common name of the subject. It can be empty: newer CA profiles omit it. */
+            commonName?: string;
+            /** @description DNSNames are the DNS names of the subjectAltName extension. A wildcard name starts with "*.". */
+            dnsNames?: string[];
+            /** @description Issuer is the common name of the issuer. */
+            issuer?: string;
+            /** @description LastFailureMessage is the message of that failure. */
+            lastFailureMessage?: string;
+            /** @description LastFailureTime is the time of the last renewal that failed. Empty after a success. */
+            lastFailureTime?: components["schemas"]["io.k8s.apimachinery.pkg.apis.meta.v1.Time"];
+            /** @description NotAfter is the expiry. */
+            notAfter?: components["schemas"]["io.k8s.apimachinery.pkg.apis.meta.v1.Time"];
+            /** @description NotBefore is the start of the validity. */
+            notBefore?: components["schemas"]["io.k8s.apimachinery.pkg.apis.meta.v1.Time"];
+            /** @description RenewalTime is the earliest time of the next renewal. */
+            renewalTime?: components["schemas"]["io.k8s.apimachinery.pkg.apis.meta.v1.Time"];
+            /** @description SerialNumber is the serial number in lowercase hex. */
+            serialNumber?: string;
+        };
         "com.github.apoxy-dev.apoxy.api.core.v1alpha3.DomainRecord": {
             /** @description APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources */
             apiVersion?: string;
@@ -1741,6 +1762,8 @@ export interface components {
             zone?: string;
         };
         "com.github.apoxy-dev.apoxy.api.core.v1alpha3.DomainRecordStatus": {
+            /** @description Certificate describes the stored certificate that serves the record. Empty when the record has no tls block or no certificate. */
+            certificate?: components["schemas"]["com.github.apoxy-dev.apoxy.api.core.v1alpha3.DomainCertificateStatus"];
             /** @description Conditions contains domain record conditions. Standard conditions: Ready, ZoneReady, TargetReady. */
             conditions?: components["schemas"]["io.k8s.apimachinery.pkg.apis.meta.v1.Condition"][];
             /** @description Phase is the record's lifecycle state. Empty on records that have not been reconciled by a phase-aware controller yet; consumers fall back to conditions in that case. */
@@ -1794,7 +1817,7 @@ export interface components {
              *
              *     TLS is the default for every ref target — omitting the whole `tls` block gets you a managed certificate — so this field is the only way to ask for an HTTP-only hostname. Use it when traffic must flow before a certificate can exist: during a migration you can prove ownership with the `_apoxy-challenge` delegation, serve HTTP immediately, then clear this field to have the certificate issued.
              *
-             *     A domain that already holds a certificate keeps serving it until the certificate is removed; setting this only stops future issuance and renewal.
+             *     A domain that already holds a certificate keeps serving and renewing it; setting this only stops the issuance of a new certificate.
              */
             disabled?: boolean;
         };
@@ -3343,7 +3366,7 @@ export interface components {
             certificate?: string;
             /** @description NotAfter of the cert. */
             expiresAt?: components["schemas"]["io.k8s.apimachinery.pkg.apis.meta.v1.Time"];
-            /** @description PEM CA certs that relay certs and relay grants chain to. Empty means the system roots. */
+            /** @description PEM CA certs that relay certs chain to. Empty means the system roots. */
             relayRoots?: string;
             /** @description Ready relays that serve the VPC. */
             relays?: components["schemas"]["com.github.apoxy-dev.apoxy.api.vpc.v1alpha1.EnrollmentRelay"][];
@@ -3383,12 +3406,12 @@ export interface components {
             /** @description Whether the egress gateway is enabled. Default is false. */
             enabled?: boolean;
         };
-        /** @description EnrollmentRelay is one relay that an agent can dial. */
+        /** @description EnrollmentRelay is one relay, or one group of relays, that an agent can dial. */
         "com.github.apoxy-dev.apoxy.api.vpc.v1alpha1.EnrollmentRelay": {
-            /** @description Underlay host:port addresses of the relay. */
+            /** @description The host:port addresses of the relay. A group has one address with its hostname. */
             addresses: string[];
             /**
-             * @description Name in the relay cert. Grants of the relay carry it as the relay ID.
+             * @description Name in the relay cert. It is the relay ID, or the hostname of a relay group.
              * @default
              */
             id: string;
@@ -3434,8 +3457,10 @@ export interface components {
         "com.github.apoxy-dev.apoxy.api.vpc.v1alpha1.RelaySpec": {
             /** @description The host:port endpoints that agents dial for QUIC. */
             addresses: string[];
+            /** @description DNS name of the relay group, which the relay cert also names. It resolves to the live relays of the group and does not change when a relay moves. */
+            hostname?: string;
             /**
-             * @description TLS name of the relay. The relay certificate names it, and sessions and grants carry it as the relay ID.
+             * @description TLS name of the relay. The relay certificate names it, and sessions carry it as the relay ID.
              * @default
              */
             id: string;

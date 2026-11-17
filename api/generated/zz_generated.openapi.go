@@ -179,6 +179,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		"github.com/apoxy-dev/apoxy/api/core/v1alpha2.ThirdPartySinks":                     schema_apoxy_api_core_v1alpha2_ThirdPartySinks(ref),
 		"github.com/apoxy-dev/apoxy/api/core/v1alpha2.ZoneClaimStatus":                     schema_apoxy_api_core_v1alpha2_ZoneClaimStatus(ref),
 		"github.com/apoxy-dev/apoxy/api/core/v1alpha3.Address":                             schema_apoxy_api_core_v1alpha3_Address(ref),
+		"github.com/apoxy-dev/apoxy/api/core/v1alpha3.DomainCertificateStatus":             schema_apoxy_api_core_v1alpha3_DomainCertificateStatus(ref),
 		"github.com/apoxy-dev/apoxy/api/core/v1alpha3.DomainRecord":                        schema_apoxy_api_core_v1alpha3_DomainRecord(ref),
 		"github.com/apoxy-dev/apoxy/api/core/v1alpha3.DomainRecordList":                    schema_apoxy_api_core_v1alpha3_DomainRecordList(ref),
 		"github.com/apoxy-dev/apoxy/api/core/v1alpha3.DomainRecordSpec":                    schema_apoxy_api_core_v1alpha3_DomainRecordSpec(ref),
@@ -6804,6 +6805,94 @@ func schema_apoxy_api_core_v1alpha3_Address(ref common.ReferenceCallback) common
 	}
 }
 
+func schema_apoxy_api_core_v1alpha3_DomainCertificateStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "DomainCertificateStatus describes the stored certificate that serves a record.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"commonName": {
+						SchemaProps: spec.SchemaProps{
+							Description: "CommonName is the common name of the subject. It can be empty: newer CA profiles omit it.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"dnsNames": {
+						SchemaProps: spec.SchemaProps{
+							Description: "DNSNames are the DNS names of the subjectAltName extension. A wildcard name starts with \"*.\".",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Type:   []string{"string"},
+										Format: "",
+									},
+								},
+							},
+						},
+					},
+					"issuer": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Issuer is the common name of the issuer.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"certificateAuthority": {
+						SchemaProps: spec.SchemaProps{
+							Description: "CertificateAuthority is the organization of the issuer.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"serialNumber": {
+						SchemaProps: spec.SchemaProps{
+							Description: "SerialNumber is the serial number in lowercase hex.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"notBefore": {
+						SchemaProps: spec.SchemaProps{
+							Description: "NotBefore is the start of the validity.",
+							Ref:         ref("k8s.io/apimachinery/pkg/apis/meta/v1.Time"),
+						},
+					},
+					"notAfter": {
+						SchemaProps: spec.SchemaProps{
+							Description: "NotAfter is the expiry.",
+							Ref:         ref("k8s.io/apimachinery/pkg/apis/meta/v1.Time"),
+						},
+					},
+					"renewalTime": {
+						SchemaProps: spec.SchemaProps{
+							Description: "RenewalTime is the earliest time of the next renewal.",
+							Ref:         ref("k8s.io/apimachinery/pkg/apis/meta/v1.Time"),
+						},
+					},
+					"lastFailureTime": {
+						SchemaProps: spec.SchemaProps{
+							Description: "LastFailureTime is the time of the last renewal that failed. Empty after a success.",
+							Ref:         ref("k8s.io/apimachinery/pkg/apis/meta/v1.Time"),
+						},
+					},
+					"lastFailureMessage": {
+						SchemaProps: spec.SchemaProps{
+							Description: "LastFailureMessage is the message of that failure.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+			},
+		},
+		Dependencies: []string{
+			"k8s.io/apimachinery/pkg/apis/meta/v1.Time"},
+	}
+}
+
 func schema_apoxy_api_core_v1alpha3_DomainRecord(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -6995,11 +7084,17 @@ func schema_apoxy_api_core_v1alpha3_DomainRecordStatus(ref common.ReferenceCallb
 							},
 						},
 					},
+					"certificate": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Certificate describes the stored certificate that serves the record. Empty when the record has no tls block or no certificate.",
+							Ref:         ref("github.com/apoxy-dev/apoxy/api/core/v1alpha3.DomainCertificateStatus"),
+						},
+					},
 				},
 			},
 		},
 		Dependencies: []string{
-			"k8s.io/apimachinery/pkg/apis/meta/v1.Condition"},
+			"github.com/apoxy-dev/apoxy/api/core/v1alpha3.DomainCertificateStatus", "k8s.io/apimachinery/pkg/apis/meta/v1.Condition"},
 	}
 }
 
@@ -7233,7 +7328,7 @@ func schema_apoxy_api_core_v1alpha3_DomainTLSSpec(ref common.ReferenceCallback) 
 					},
 					"disabled": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Disabled turns off certificate provisioning for this domain, leaving it served over plain HTTP.\n\nTLS is the default for every ref target — omitting the whole `tls` block gets you a managed certificate — so this field is the only way to ask for an HTTP-only hostname. Use it when traffic must flow before a certificate can exist: during a migration you can prove ownership with the `_apoxy-challenge` delegation, serve HTTP immediately, then clear this field to have the certificate issued.\n\nA domain that already holds a certificate keeps serving it until the certificate is removed; setting this only stops future issuance and renewal.",
+							Description: "Disabled turns off certificate provisioning for this domain, leaving it served over plain HTTP.\n\nTLS is the default for every ref target — omitting the whole `tls` block gets you a managed certificate — so this field is the only way to ask for an HTTP-only hostname. Use it when traffic must flow before a certificate can exist: during a migration you can prove ownership with the `_apoxy-challenge` delegation, serve HTTP immediately, then clear this field to have the certificate issued.\n\nA domain that already holds a certificate keeps serving and renewing it; setting this only stops the issuance of a new certificate.",
 							Type:        []string{"boolean"},
 							Format:      "",
 						},

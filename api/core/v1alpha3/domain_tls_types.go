@@ -17,9 +17,8 @@ type DomainTLSSpec struct {
 	// the `_apoxy-challenge` delegation, serve HTTP immediately, then clear
 	// this field to have the certificate issued.
 	//
-	// A domain that already holds a certificate keeps serving it until the
-	// certificate is removed; setting this only stops future issuance and
-	// renewal.
+	// A domain that already holds a certificate keeps serving and renewing it;
+	// setting this only stops the issuance of a new certificate.
 	// +optional
 	Disabled bool `json:"disabled,omitempty"`
 }

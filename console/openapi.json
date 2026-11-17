@@ -874,11 +874,11 @@
         }
       },
       "com.github.apoxy-dev.apoxy.api.compute.v1alpha1.ServiceEgress": {
-        "description": "ServiceEgress selects how the service's outbound network traffic (\"egress\") is mediated. Egress is transparent to worker code: there is no binding and no fetch wrapper — a plain fetch() works, subject to the selected gateway's routes and default policy. Enforcement is host-side (sandbox netstack + egress gateway), never inside workerd.\n\nEgress is ON by default: an absent block (or an empty gatewayRef) resolves to the project \"default\" gateway, which is a built-in allow-all unless an EgressGateway named \"default\" exists (see DefaultEgressGatewayName). Set disabled: true to hard-deny all egress for this service.\n\nNOT YET ENFORCED: the egress control/data planes are still landing, and until they do the runtime denies all worker egress regardless of this block. The API is stable; the described semantics take effect when enforcement ships.",
+        "description": "ServiceEgress selects how the service's outbound network traffic (\"egress\") is mediated. Egress is transparent to worker code: there is no binding and no fetch wrapper — a plain fetch() works, subject to the selected gateway's routes and default policy. The host applies gateway policy per project: it allows a flow that any service in the project allows.\n\nEgress is ON by default: an absent block (or an empty gatewayRef) resolves to the project \"default\" gateway, which is a built-in allow-all unless an EgressGateway named \"default\" exists (see DefaultEgressGatewayName). Set disabled: true to hard-deny all egress for this service.",
         "type": "object",
         "properties": {
           "disabled": {
-            "description": "Disabled hard-denies all egress for this service (globalOutbound is unset in workerd and the sandbox netstack resets any outbound attempt). Mutually exclusive with a non-empty gatewayRef.",
+            "description": "Disabled blocks all egress for this service: fetch(), connect() and WebSocket throw. Mutually exclusive with a non-empty gatewayRef.",
             "type": "boolean"
           },
           "gatewayRef": {
@@ -3399,6 +3399,55 @@
           }
         }
       },
+      "com.github.apoxy-dev.apoxy.api.core.v1alpha3.DomainCertificateStatus": {
+        "description": "DomainCertificateStatus describes the stored certificate that serves a record.",
+        "type": "object",
+        "properties": {
+          "certificateAuthority": {
+            "description": "CertificateAuthority is the organization of the issuer.",
+            "type": "string"
+          },
+          "commonName": {
+            "description": "CommonName is the common name of the subject. It can be empty: newer CA profiles omit it.",
+            "type": "string"
+          },
+          "dnsNames": {
+            "description": "DNSNames are the DNS names of the subjectAltName extension. A wildcard name starts with \"*.\".",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "issuer": {
+            "description": "Issuer is the common name of the issuer.",
+            "type": "string"
+          },
+          "lastFailureMessage": {
+            "description": "LastFailureMessage is the message of that failure.",
+            "type": "string"
+          },
+          "lastFailureTime": {
+            "description": "LastFailureTime is the time of the last renewal that failed. Empty after a success.",
+            "$ref": "#/components/schemas/io.k8s.apimachinery.pkg.apis.meta.v1.Time"
+          },
+          "notAfter": {
+            "description": "NotAfter is the expiry.",
+            "$ref": "#/components/schemas/io.k8s.apimachinery.pkg.apis.meta.v1.Time"
+          },
+          "notBefore": {
+            "description": "NotBefore is the start of the validity.",
+            "$ref": "#/components/schemas/io.k8s.apimachinery.pkg.apis.meta.v1.Time"
+          },
+          "renewalTime": {
+            "description": "RenewalTime is the earliest time of the next renewal.",
+            "$ref": "#/components/schemas/io.k8s.apimachinery.pkg.apis.meta.v1.Time"
+          },
+          "serialNumber": {
+            "description": "SerialNumber is the serial number in lowercase hex.",
+            "type": "string"
+          }
+        }
+      },
       "com.github.apoxy-dev.apoxy.api.core.v1alpha3.DomainRecord": {
         "type": "object",
         "properties": {
@@ -3486,6 +3535,10 @@
       "com.github.apoxy-dev.apoxy.api.core.v1alpha3.DomainRecordStatus": {
         "type": "object",
         "properties": {
+          "certificate": {
+            "description": "Certificate describes the stored certificate that serves the record. Empty when the record has no tls block or no certificate.",
+            "$ref": "#/components/schemas/com.github.apoxy-dev.apoxy.api.core.v1alpha3.DomainCertificateStatus"
+          },
           "conditions": {
             "description": "Conditions contains domain record conditions. Standard conditions: Ready, ZoneReady, TargetReady.",
             "type": "array",
@@ -3626,7 +3679,7 @@
             "type": "string"
           },
           "disabled": {
-            "description": "Disabled turns off certificate provisioning for this domain, leaving it served over plain HTTP.\n\nTLS is the default for every ref target — omitting the whole `tls` block gets you a managed certificate — so this field is the only way to ask for an HTTP-only hostname. Use it when traffic must flow before a certificate can exist: during a migration you can prove ownership with the `_apoxy-challenge` delegation, serve HTTP immediately, then clear this field to have the certificate issued.\n\nA domain that already holds a certificate keeps serving it until the certificate is removed; setting this only stops future issuance and renewal.",
+            "description": "Disabled turns off certificate provisioning for this domain, leaving it served over plain HTTP.\n\nTLS is the default for every ref target — omitting the whole `tls` block gets you a managed certificate — so this field is the only way to ask for an HTTP-only hostname. Use it when traffic must flow before a certificate can exist: during a migration you can prove ownership with the `_apoxy-challenge` delegation, serve HTTP immediately, then clear this field to have the certificate issued.\n\nA domain that already holds a certificate keeps serving and renewing it; setting this only stops the issuance of a new certificate.",
             "type": "boolean"
           }
         }
@@ -6803,7 +6856,7 @@
             "$ref": "#/components/schemas/io.k8s.apimachinery.pkg.apis.meta.v1.Time"
           },
           "relayRoots": {
-            "description": "PEM CA certs that relay certs and relay grants chain to. Empty means the system roots.",
+            "description": "PEM CA certs that relay certs chain to. Empty means the system roots.",
             "type": "string"
           },
           "relays": {
@@ -6879,7 +6932,7 @@
         }
       },
       "com.github.apoxy-dev.apoxy.api.vpc.v1alpha1.EnrollmentRelay": {
-        "description": "EnrollmentRelay is one relay that an agent can dial.",
+        "description": "EnrollmentRelay is one relay, or one group of relays, that an agent can dial.",
         "type": "object",
         "required": [
           "id",
@@ -6887,14 +6940,14 @@
         ],
         "properties": {
           "addresses": {
-            "description": "Underlay host:port addresses of the relay.",
+            "description": "The host:port addresses of the relay. A group has one address with its hostname.",
             "type": "array",
             "items": {
               "type": "string"
             }
           },
           "id": {
-            "description": "Name in the relay cert. Grants of the relay carry it as the relay ID.",
+            "description": "Name in the relay cert. It is the relay ID, or the hostname of a relay group.",
             "type": "string",
             "default": ""
           }
@@ -6987,8 +7040,12 @@
               "type": "string"
             }
           },
+          "hostname": {
+            "description": "DNS name of the relay group, which the relay cert also names. It resolves to the live relays of the group and does not change when a relay moves.",
+            "type": "string"
+          },
           "id": {
-            "description": "TLS name of the relay. The relay certificate names it, and sessions and grants carry it as the relay ID.",
+            "description": "TLS name of the relay. The relay certificate names it, and sessions carry it as the relay ID.",
             "type": "string",
             "default": ""
           },

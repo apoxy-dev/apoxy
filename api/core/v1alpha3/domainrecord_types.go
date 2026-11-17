@@ -344,6 +344,56 @@ type DomainRecordStatus struct {
 	// Populated by the controller when target.ref is used.
 	// +optional
 	ResolvedValues []string `json:"resolvedValues,omitempty"`
+
+	// Certificate describes the stored certificate that serves the record.
+	// Empty when the record has no tls block or no certificate.
+	// +optional
+	Certificate *DomainCertificateStatus `json:"certificate,omitempty"`
+}
+
+// DomainCertificateStatus describes the stored certificate that serves a record.
+type DomainCertificateStatus struct {
+	// CommonName is the common name of the subject. It can be empty: newer CA
+	// profiles omit it.
+	// +optional
+	CommonName string `json:"commonName,omitempty"`
+
+	// DNSNames are the DNS names of the subjectAltName extension. A wildcard
+	// name starts with "*.".
+	// +optional
+	DNSNames []string `json:"dnsNames,omitempty"`
+
+	// Issuer is the common name of the issuer.
+	// +optional
+	Issuer string `json:"issuer,omitempty"`
+
+	// CertificateAuthority is the organization of the issuer.
+	// +optional
+	CertificateAuthority string `json:"certificateAuthority,omitempty"`
+
+	// SerialNumber is the serial number in lowercase hex.
+	// +optional
+	SerialNumber string `json:"serialNumber,omitempty"`
+
+	// NotBefore is the start of the validity.
+	// +optional
+	NotBefore *metav1.Time `json:"notBefore,omitempty"`
+
+	// NotAfter is the expiry.
+	// +optional
+	NotAfter *metav1.Time `json:"notAfter,omitempty"`
+
+	// RenewalTime is the earliest time of the next renewal.
+	// +optional
+	RenewalTime *metav1.Time `json:"renewalTime,omitempty"`
+
+	// LastFailureTime is the time of the last renewal that failed. Empty after a success.
+	// +optional
+	LastFailureTime *metav1.Time `json:"lastFailureTime,omitempty"`
+
+	// LastFailureMessage is the message of that failure.
+	// +optional
+	LastFailureMessage string `json:"lastFailureMessage,omitempty"`
 }
 
 var _ resource.StatusSubResource = &DomainRecordStatus{}
