@@ -2280,7 +2280,7 @@ func schema_apoxy_api_compute_v1alpha1_ServiceEgress(ref common.ReferenceCallbac
 					},
 					"disabled": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Disabled blocks all egress for this service, even when other services in the project allow egress: fetch(), connect() and WebSocket throw. Mutually exclusive with a non-empty gatewayRef.",
+							Description: "Disabled blocks all egress for this service: fetch(), connect() and WebSocket throw. Mutually exclusive with a non-empty gatewayRef.",
 							Type:        []string{"boolean"},
 							Format:      "",
 						},

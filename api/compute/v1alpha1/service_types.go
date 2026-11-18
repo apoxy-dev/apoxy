@@ -110,8 +110,8 @@ type ServiceEgress struct {
 	// +optional
 	GatewayRef corev1alpha.ObjectName `json:"gatewayRef,omitempty"`
 
-	// Disabled blocks all egress for this service, even when other services in
-	// the project allow egress: fetch(), connect() and WebSocket throw.
+	// Disabled blocks all egress for this service: fetch(), connect() and
+	// WebSocket throw.
 	// Mutually exclusive with a non-empty gatewayRef.
 	// +optional
 	Disabled bool `json:"disabled,omitempty"`
