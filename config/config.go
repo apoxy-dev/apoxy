@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -218,6 +219,22 @@ func Store(cfg *configv1alpha1.Config) error {
 // discovery) can errors.Is on it to fall back cleanly.
 var ErrNoCredentials = errors.New("no API key for the current project; run `apoxy auth login`")
 
+// LocalUserName returns the identity of the CLI in local mode:
+// local:<OS user>. The apiserver uses it for the audit log.
+func LocalUserName() string {
+	name := ""
+	if u, err := user.Current(); err == nil {
+		name = u.Username
+	}
+	if name == "" {
+		name = os.Getenv("USER")
+	}
+	if name == "" {
+		name = "unknown"
+	}
+	return "local:" + name
+}
+
 // DefaultAPIClient returns a new Apoxy API client.
 func DefaultAPIClient() (*rest.APIClient, error) {
 	// In LocalMode, prefer a config-file project's APIBaseURL if one is
@@ -252,10 +269,13 @@ func DefaultAPIClient() (*rest.APIClient, error) {
 				return nil, fmt.Errorf("failed to parse API server port: %w", err)
 			}
 		}
+		// This path talks to an apiserver directly, mostly through a
+		// port-forward, where the apiserver reads the identity headers.
 		return rest.NewAPIClient(
 			rest.WithBaseURL(fmt.Sprintf("https://%s:%d", apiServerHost, apiServerPort)),
 			rest.WithBaseHost(apiServerHost),
 			rest.WithProjectID(uuid.New()),
+			rest.WithRemoteUser(LocalUserName()),
 		)
 	}
 

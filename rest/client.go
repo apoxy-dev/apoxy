@@ -17,10 +17,12 @@ import (
 type APIClient struct {
 	versioned.Interface
 
-	BaseURL    string
-	BaseHost   string
-	APIKey     string
-	ProjectID  uuid.UUID
+	BaseURL   string
+	BaseHost  string
+	APIKey    string
+	ProjectID uuid.UUID
+	// RemoteUser is the X-Remote-User header of each request, if not empty.
+	RemoteUser string
 	RESTConfig *rest.Config
 
 	HTTPClient *http.Client
@@ -57,6 +59,14 @@ func WithProjectID(projectID uuid.UUID) Option {
 	}
 }
 
+// WithRemoteUser sets X-Remote-User on each request to localhost or a loopback
+// IP address, also after a redirect. An apiserver reads it only from loopback.
+func WithRemoteUser(name string) Option {
+	return func(c *APIClient) {
+		c.RemoteUser = name
+	}
+}
+
 // WithK8sConfig sets the Kubernetes configuration for the APIClient.
 // If set, overriedes baseURL, baseHost, APIKey, and ProjectID.
 func WithK8sConfig(cfg *rest.Config) Option {
@@ -86,6 +96,13 @@ func NewAPIClient(opts ...Option) (*APIClient, error) {
 			return nil, fmt.Errorf("unable to create A3Y REST config: %w", err)
 		}
 	}
+	if client.RemoteUser != "" {
+		// A copy, because the config of WithK8sConfig is the caller's.
+		client.RESTConfig = rest.CopyConfig(client.RESTConfig)
+		client.RESTConfig.Wrap(func(rt http.RoundTripper) http.RoundTripper {
+			return &remoteUserTransport{roundTripper: rt, name: client.RemoteUser}
+		})
+	}
 
 	a3yClient, err := versioned.NewForConfig(client.RESTConfig)
 	if err != nil {
@@ -93,11 +110,13 @@ func NewAPIClient(opts ...Option) (*APIClient, error) {
 	}
 
 	client.Interface = a3yClient
-	client.HTTPClient = &http.Client{
-		Transport: &http.Transport{
-			TLSClientConfig: tlsCfg,
-		},
+	var rt http.RoundTripper = &http.Transport{
+		TLSClientConfig: tlsCfg,
 	}
+	if client.RemoteUser != "" {
+		rt = &remoteUserTransport{roundTripper: rt, name: client.RemoteUser}
+	}
+	client.HTTPClient = &http.Client{Transport: rt}
 
 	return client, nil
 }

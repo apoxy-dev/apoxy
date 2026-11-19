@@ -2,6 +2,7 @@ package rest
 
 import (
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -26,6 +27,44 @@ func addSubdomain(baseURL, subdomain string) (*url.URL, error) {
 	parts = append([]string{subdomain}, parts...)
 	parsedURL.Host = strings.Join(parts, ".")
 	return parsedURL, nil
+}
+
+// remoteUserHeader is the identity header of the apiserver
+// (pkg/apiserver/auth.UserHeaderKey).
+const remoteUserHeader = "X-Remote-User"
+
+// remoteUserTransport sets X-Remote-User on each request to a loopback host,
+// also after a redirect, and removes it from requests to other hosts.
+type remoteUserTransport struct {
+	roundTripper http.RoundTripper
+	name         string
+}
+
+func (t *remoteUserTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	// A key that a caller put in the map directly can have a different case.
+	for k := range req.Header {
+		if strings.EqualFold(k, remoteUserHeader) {
+			delete(req.Header, k)
+		}
+	}
+	if isLoopbackHost(req.URL.Hostname()) {
+		req.Header.Set(remoteUserHeader, t.name)
+	}
+	return t.roundTripper.RoundTrip(req)
+}
+
+func (t *remoteUserTransport) WrappedRoundTripper() http.RoundTripper {
+	return t.roundTripper
+}
+
+// isLoopbackHost reports whether host is localhost or a loopback IP address.
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 type headerTransport struct {
