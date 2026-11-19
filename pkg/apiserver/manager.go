@@ -234,6 +234,7 @@ type options struct {
 	enableSimpleAuth        bool
 	authenticator           authenticator.Request
 	authorizer              authorizer.Authorizer
+	clientCA                dynamiccertificates.CAContentProvider
 	enableInClusterAuth     bool
 	sqlitePath              string
 	sqliteConnArgs          map[string]string
@@ -408,6 +409,14 @@ func WithSimpleAuth() Option {
 func WithAuthenticator(a authenticator.Request) Option {
 	return func(o *options) {
 		o.authenticator = a
+	}
+}
+
+// WithClientCertRequest makes the listener ask each client for a certificate of
+// the CAs in ca. The handshake does not check it; the authenticator does.
+func WithClientCertRequest(ca dynamiccertificates.CAContentProvider) Option {
+	return func(o *options) {
+		o.clientCA = ca
 	}
 }
 
@@ -1271,6 +1280,16 @@ func start(
 			}
 			if opts.maxMutatingInFlight > 0 {
 				c.MaxMutatingRequestsInFlight = opts.maxMutatingInFlight
+			}
+
+			// ApplyTo sets the SecureServing info, so only the second pass
+			// of the config fns sees it.
+			if opts.clientCA != nil && c.SecureServing != nil {
+				if c.SecureServing.ClientCA == nil {
+					c.SecureServing.ClientCA = opts.clientCA
+				} else {
+					c.SecureServing.ClientCA = dynamiccertificates.NewUnionCAContentProvider(c.SecureServing.ClientCA, opts.clientCA)
+				}
 			}
 
 			if opts.enableSimpleAuth {
