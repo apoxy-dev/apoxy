@@ -61,7 +61,7 @@ dynamic_resources:
     grpc_services:
     - envoy_grpc:
         cluster_name: xds_cluster
-        authority: {{ .XdsServer.Address }}
+        authority: {{ .XdsServer.TLSName }}
     set_node_on_first_message_only: true
   lds_config:
     ads: {}
@@ -193,11 +193,23 @@ static_resources:
       name: envoy.transport_sockets.tls
       typed_config:
         "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
-        sni: {{ .XdsServer.Address }}
+        sni: {{ .XdsServer.TLSName }}
         common_tls_context:
+{{- with .XdsClientCert }}
+          tls_certificate_sds_secret_configs:
+          - name: {{ $.XdsClientCertSecretName }}
+            sds_config:
+              path_config_source:
+                path: {{ printf "%q" .SecretPath }}
+              resource_api_version: V3
+{{- end }}
           validation_context:
             trusted_ca:
               filename: {{ .XdsTLSCAPath }}
+            match_typed_subject_alt_names:
+            - san_type: {{ .XdsServer.SANType }}
+              matcher:
+                exact: {{ printf "%q" .XdsServer.TLSName }}
 {{- end }}
 overload_manager:
   refresh_interval: 0.25s

@@ -9,6 +9,9 @@ import (
 	// Register embed
 	_ "embed"
 	"fmt"
+	"net"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"text/template"
@@ -94,6 +97,10 @@ type bootstrapParameters struct {
 	Watchdog WatchdogParameters
 	// XdsTLSCAPath is the path to the CA certificate for xDS TLS. Empty disables TLS.
 	XdsTLSCAPath string
+	// XdsClientCert is the client certificate for xDS TLS. Nil sends no certificate.
+	XdsClientCert *XdsClientCert
+	// XdsClientCertSecretName is the SDS name of the client certificate.
+	XdsClientCertSecretName string
 }
 
 // WatchdogParameters holds the watchdog timeouts, already rendered as proto
@@ -117,6 +124,12 @@ type xdsServerParameters struct {
 	Address string
 	// Port is the port of the XDS Server that Envoy is managed by.
 	Port int32
+	// TLSName is the host for the ADS authority, SNI and the SAN check. With
+	// TLS, it is Address with no final dot; without TLS, it is Address.
+	TLSName string
+	// SANType is the type of TLSName: IP_ADDRESS or DNS. With TLS, the
+	// certificate of the server must have TLSName as this type of SAN.
+	SANType string
 }
 
 type metricSink struct {
@@ -178,6 +191,9 @@ type BootstrapConfig struct {
 	// XdsTLSCAPath enables TLS for the xDS server connection using the CA certificate at this path.
 	// Empty string disables TLS.
 	XdsTLSCAPath string
+	// XdsClientCert is the client certificate Envoy shows to the xDS server.
+	// It has an effect only with TLS. Nil sends no client certificate.
+	XdsClientCert *XdsClientCert
 	// OverloadMaxHeapSizeBytes defines the maximum heap size in bytes for the Envoy overload manager.
 	OverloadMaxHeapSizeBytes *uint64
 	// OverloadMaxActiveDownstreamConnections defines the maximum number of active downstream connections for the Envoy overload manager.
@@ -235,15 +251,117 @@ func WithXdsServerPort(port int32) BootstrapOption {
 }
 
 // WithXdsTLS enables TLS for the xDS server connection using system CA certificates.
+// The certificate of the server must have the xDS host as a SAN.
 func WithXdsTLS() BootstrapOption {
 	return WithXdsTLSCAPath(DefaultTLSCAPath)
 }
 
 // WithXdsTLSCAPath enables TLS for the xDS server connection using the CA certificate at the given path.
+// The certificate of the server must have the xDS host as a SAN.
 func WithXdsTLSCAPath(caPath string) BootstrapOption {
 	return func(cfg *BootstrapConfig) {
 		cfg.XdsTLSCAPath = caPath
 	}
+}
+
+// xdsClientCertSecretName is the SDS name of the xDS client certificate.
+const xdsClientCertSecretName = "xds_client_cert"
+
+// XdsClientCert is the client certificate that Envoy shows to the xDS server.
+// Envoy reads the files again when a file moves into the directory of CertChainPath.
+type XdsClientCert struct {
+	// CertChainPath is the PEM file with the certificate and its intermediate CAs.
+	CertChainPath string
+	// KeyPath is the PEM file with the private key of the certificate.
+	KeyPath string
+	// SecretPath is the SDS file that WriteXdsClientCertSecret writes. Envoy
+	// reads it as YAML only with a .yaml or .yml suffix, so it must have one.
+	SecretPath string
+}
+
+// WithXdsClientCert makes Envoy show cert to the xDS server, only with TLS.
+// Call WriteXdsClientCertSecret with the same options before Envoy starts.
+func WithXdsClientCert(cert XdsClientCert) BootstrapOption {
+	return func(cfg *BootstrapConfig) {
+		// Envoy runs in a different directory, so the paths must be absolute.
+		c := XdsClientCert{
+			CertChainPath: absPath(cert.CertChainPath),
+			KeyPath:       absPath(cert.KeyPath),
+			SecretPath:    absPath(cert.SecretPath),
+		}
+		cfg.XdsClientCert = &c
+	}
+}
+
+// absPath returns the absolute form of a non-empty path. It keeps symlinks,
+// so Envoy sees the swap of a Kubernetes volume.
+func absPath(p string) string {
+	if p == "" {
+		return p
+	}
+	if a, err := filepath.Abs(p); err == nil {
+		return a
+	}
+	return p
+}
+
+// xdsClientCertSecretTmpl is the SDS file of the xDS client certificate.
+var xdsClientCertSecretTmpl = template.Must(template.New("xds-client-cert").Parse(`resources:
+- "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.Secret
+  name: {{ .Name }}
+  tls_certificate:
+    certificate_chain:
+      filename: {{ printf "%q" .Cert.CertChainPath }}
+    private_key:
+      filename: {{ printf "%q" .Cert.KeyPath }}
+    watched_directory:
+      path: {{ printf "%q" .WatchedDir }}
+`))
+
+// WriteXdsClientCertSecret writes the SDS file of the xDS client certificate
+// that opts configure. It does nothing when opts configure no client
+// certificate or no TLS.
+func WriteXdsClientCertSecret(opts ...BootstrapOption) error {
+	cfg := Resolve(opts...)
+	if cfg.XdsClientCert == nil || cfg.XdsTLSCAPath == "" {
+		return nil
+	}
+	cert := cfg.XdsClientCert
+	if cert.CertChainPath == "" || cert.KeyPath == "" || cert.SecretPath == "" {
+		return fmt.Errorf("xDS client certificate needs a certificate, a key and a secret path")
+	}
+	if ext := filepath.Ext(cert.SecretPath); ext != ".yaml" && ext != ".yml" {
+		return fmt.Errorf("xDS client certificate secret path %q must end in .yaml or .yml", cert.SecretPath)
+	}
+
+	buf := new(strings.Builder)
+	if err := xdsClientCertSecretTmpl.Execute(buf, map[string]any{
+		"Name":       xdsClientCertSecretName,
+		"Cert":       cert,
+		"WatchedDir": filepath.Dir(cert.CertChainPath),
+	}); err != nil {
+		return fmt.Errorf("failed to render xDS client certificate secret: %w", err)
+	}
+
+	// Envoy watches the SDS file, so write it in one rename.
+	dir := filepath.Dir(cert.SecretPath)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(cert.SecretPath)+".tmp-*")
+	if err != nil {
+		return fmt.Errorf("failed to create xDS client certificate secret: %w", err)
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.WriteString(buf.String()); err != nil {
+		tmp.Close()
+		return fmt.Errorf("failed to write xDS client certificate secret: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("failed to write xDS client certificate secret: %w", err)
+	}
+	if err := os.Rename(tmp.Name(), cert.SecretPath); err != nil {
+		return fmt.Errorf("failed to write xDS client certificate secret: %w", err)
+	}
+
+	return nil
 }
 
 // WithOverloadMaxHeapSizeBytes sets the maximum heap size in bytes for the Envoy overload manager.
@@ -334,6 +452,14 @@ func WithWatchdogTimeouts(miss, megamiss time.Duration) BootstrapOption {
 	}
 }
 
+// sanType returns the SAN type that names host in a certificate.
+func sanType(host string) string {
+	if net.ParseIP(host) != nil {
+		return "IP_ADDRESS"
+	}
+	return "DNS"
+}
+
 // protoDuration renders d the way a proto duration field is written in YAML:
 // whole seconds with a fractional part, never a Go duration string. Go prints
 // a minute as "1m0s", which Envoy rejects.
@@ -350,11 +476,17 @@ func GetRenderedBootstrapConfig(opts ...BootstrapOption) (string, error) {
 		}
 		opt(sOpts)
 	}
+	tlsName := sOpts.XdsServerHost
+	if sOpts.XdsTLSCAPath != "" {
+		tlsName = strings.TrimSuffix(tlsName, ".")
+	}
 	cfg := &bootstrapConfig{
 		parameters: bootstrapParameters{
 			XdsServer: xdsServerParameters{
 				Address: sOpts.XdsServerHost,
 				Port:    sOpts.XdsServerPort,
+				TLSName: tlsName,
+				SANType: sanType(sOpts.XdsServerHost),
 			},
 			AdminServer: adminServerParameters{
 				Address:       EnvoyAdminAddress,
@@ -378,6 +510,10 @@ func GetRenderedBootstrapConfig(opts ...BootstrapOption) (string, error) {
 			MetricSinkTags:  metricSinkTags(sOpts.MetricSinkIdentity),
 			XdsTLSCAPath:    sOpts.XdsTLSCAPath,
 		},
+	}
+	if sOpts.XdsTLSCAPath != "" && sOpts.XdsClientCert != nil {
+		cfg.parameters.XdsClientCert = sOpts.XdsClientCert
+		cfg.parameters.XdsClientCertSecretName = xdsClientCertSecretName
 	}
 
 	if sOpts.StatsFlushInterval > 0 {
