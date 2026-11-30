@@ -42,7 +42,7 @@ type flow struct{ own, peer netip.Addr }
 // flowRef is the part of a pair that the take-out handler uses.
 type flowRef struct {
 	rx   *proc.Mailbox // The channel packets for the QUIC transport of the pair.
-	open atomic.Bool   // Set at openOK. Then an Initial that can start a connection drops.
+	open atomic.Bool   // Set at openOK. Then an Initial on the flow drops.
 	used atomic.Int64  // Unix time in nanoseconds of the last channel packet.
 	// disc gets the inner probes of the flow: the PSP tests. It is set while discovery runs.
 	disc atomic.Pointer[discovery]
@@ -115,9 +115,9 @@ func (t *chanTable) take(pkt []byte, src psp.Source) {
 		}
 		return
 	}
+	initial := isInitial(data)
 	if ref := (*t.flows.Load())[f]; ref != nil {
-		// A server Initial goes to the pair also then, as a dial of the pair can wait for it.
-		if newConnInitial(data) && (!relayed || ref.open.Load()) {
+		if initial && (!relayed || ref.open.Load()) {
 			return
 		}
 		ref.used.Store(time.Now().UnixNano())

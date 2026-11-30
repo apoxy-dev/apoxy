@@ -1020,8 +1020,6 @@ type agentOptions struct {
 	flood *floodConn    // Wraps the agent socket if set.
 	slow  *slowConn     // Wraps the agent socket if set.
 	move  *moveConn     // Wraps the agent socket if set.
-	// wrap wraps the agent socket after the other wrappers if set.
-	wrap func(net.PacketConn) net.PacketConn
 	// noPSP makes the agent socket a vpctest.NoProbeConn, so the sessions fall
 	// back to QUIC mode. attached then waits for the probe timeout.
 	noPSP bool
@@ -1232,9 +1230,6 @@ func (w *world) agent(t *testing.T, name string, r *testRelay, opts agentOptions
 	if opts.slow != nil {
 		opts.slow.PacketConn = conn
 		conn = opts.slow
-	}
-	if opts.wrap != nil {
-		conn = opts.wrap(conn)
 	}
 	ta := &testAgent{
 		w: w, tr: &quic.Transport{Conn: conn}, attach: make(chan attachEvent, 16), done: make(chan struct{}),

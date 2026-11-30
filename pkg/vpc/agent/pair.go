@@ -37,9 +37,6 @@ const (
 	defaultPairOpenTimeout = 30 * time.Second
 	// maxPeerStreams is the most incoming streams of a channel.
 	maxPeerStreams = 8
-	// endedDialWait is the time that a dial of an ended pair has for the first packet of the peer. It
-	// is more than the RTT of a relay path.
-	endedDialWait = time.Second
 )
 
 // peerQUIC is the QUIC config of the channels. A channel packet of 1248 B or less fits each path,
@@ -153,11 +150,8 @@ func (c *chConn) addrs(f flow) connAddrs {
 	return connAddrs{client: f.peer, server: f.own}
 }
 
-// dialRef is one dial of a pair. cancel ends it with no close packet.
-type dialRef struct {
-	cancel context.CancelFunc
-	start  int64 // Unix time in nanoseconds.
-}
+// dialRef is one dial of a pair. cancel ends it.
+type dialRef struct{ cancel context.CancelFunc }
 
 // keyJob is one Keys call that waits: SAs for traffic from the peer.
 type keyJob struct {
@@ -192,8 +186,6 @@ type (
 	}
 	candsDone struct{ err error }
 	closeDone struct{}
-	trClosed  struct{}
-	dialLate  struct{}
 	helloLate struct{ c *chConn }
 
 	helloIn struct {
@@ -241,9 +233,6 @@ type pair struct {
 	verified atomic.Pointer[revLists]
 
 	dialing *dialRef
-	dials   []*dialRef // The dials that did not return. The transport stays open for them.
-	closes  int        // The connection closes that did not end.
-	trDone  bool       // The close of the transport started.
 	wait    time.Duration
 	retry   *time.Timer
 	openBy  *time.Timer
@@ -429,18 +418,6 @@ func (p *pair) handle(m any) {
 	case dialDone:
 		p.dialed(m)
 		return
-	case closeDone:
-		p.closes--
-		p.closeTransport()
-		return
-	case dialLate:
-		// A dial with no packet of the peer has no server at the peer to close.
-		for _, d := range p.dials {
-			if p.ref.used.Load() < d.start {
-				d.cancel()
-			}
-		}
-		return
 	case helloIn:
 		if p.ending {
 			m.reply <- helloOut{err: rpc.Errorf(rpc.Unavailable, "pair ended")}
@@ -558,12 +535,9 @@ func (p *pair) startDial() {
 	if p.ending || p.committed || p.cur != nil || p.dialing != nil {
 		return
 	}
-	// The end of the pair does not stop the dial: dialed closes its connection, so the server of the
-	// peer stops. A stopped dial sends no close, and the server sends again until its timeout.
-	ctx, cancel := context.WithTimeout(context.Background(), peerCallTimeout)
-	ref := &dialRef{cancel: cancel, start: time.Now().UnixNano()}
+	ctx, cancel := context.WithTimeout(p.ctx, peerCallTimeout)
+	ref := &dialRef{cancel}
 	p.dialing = ref
-	p.dials = append(p.dials, ref)
 	tr, to, conf := p.tr, p.pc.remote, p.tlsConfig(true)
 	p.task(func() any {
 		defer cancel()
@@ -597,11 +571,8 @@ func (p *pair) dialFailed(qc *quic.Conn, err error) {
 	p.wait *= 2
 }
 
-// dialed takes the result of a dial. The connection of a dial that the pair does not keep closes
-// with DUPLICATE.
+// dialed takes the result of a dial.
 func (p *pair) dialed(m dialDone) {
-	p.dials = slices.DeleteFunc(p.dials, func(d *dialRef) bool { return d == m.ref })
-	defer p.closeTransport()
 	current := m.ref == p.dialing
 	if current {
 		p.dialing = nil
@@ -650,7 +621,8 @@ func (p *pair) accepted(m acceptDone) {
 		p.drop(c, dp.PeerCloseCode_PEER_CLOSE_CODE_DUPLICATE, "agent keeps its own dial")
 		return
 	case p.dialing != nil:
-		// The result of the dial closes its connection, so the server of the peer gets the close.
+		// The result of the dial closes its connection.
+		p.dialing.cancel()
 		p.dialing = nil
 	case p.cur != nil && p.cur.dialed && ownLower:
 		p.drop(c, dp.PeerCloseCode_PEER_CLOSE_CODE_DUPLICATE, "agent keeps its own dial")
@@ -858,29 +830,9 @@ func (p *pair) drop(c *chConn, code dp.PeerCloseCode, reason string) {
 
 // closeConn closes qc in a task: the close waits until the close packet is sent.
 func (p *pair) closeConn(qc *quic.Conn, code dp.PeerCloseCode, reason string) {
-	p.closes++
 	p.task(func() any {
 		_ = qc.CloseWithError(quic.ApplicationErrorCode(code), reason)
 		return closeDone{}
-	})
-}
-
-// closeTransport closes the QUIC transport and the socket of an ended pair after its dials and its
-// connection closes end. The close of a transport sends no close packet for its connections.
-func (p *pair) closeTransport() {
-	if !p.ending || p.trDone || len(p.dials) > 0 || p.closes > 0 {
-		return
-	}
-	p.trDone = true
-	tr, pc := p.tr, p.pc
-	p.task(func() any {
-		if tr != nil {
-			_ = tr.Close()
-		}
-		if pc != nil {
-			_ = pc.Close()
-		}
-		return trClosed{}
 	})
 }
 
@@ -1199,9 +1151,8 @@ func (p *pair) checkEnded(m checkEnded) {
 }
 
 // end starts the one end sequence of the pair: the root removes the direct peer, the tasks end,
-// and a close task closes the channel with code. After the dials and the closes end, the QUIC
-// transport and the socket of the pair close. A dial with no answer in endedDialWait stops. The
-// pair sends no key operation after this.
+// and the close task closes the channel with code, then the QUIC transport and the socket of the
+// pair. The pair sends no key operation after this.
 func (p *pair) end(code dp.PeerCloseCode, reason string) {
 	if p.ending {
 		return
@@ -1226,23 +1177,26 @@ func (p *pair) end(code dp.PeerCloseCode, reason string) {
 		stopTimer(t)
 	}
 	p.retry, p.openBy, p.certEnd = nil, nil, nil
-	if len(p.dials) > 0 {
-		mb := p.mb
-		time.AfterFunc(endedDialWait, func() { mb.Send(dialLate{}) })
-	}
-	if ln := p.ln; ln != nil {
-		// The transport stays open for the dials, so the listener sends a close to each handshake now.
-		p.closes++
-		p.task(func() any {
-			_ = ln.Close()
-			return closeDone{}
-		})
-	}
+	var qc *quic.Conn
 	if c := p.cur; c != nil {
-		stopLate(c)
-		p.closeConn(c.qc, code, reason)
+		qc = c.qc
+		if c.late != nil {
+			c.late.Stop()
+		}
 	}
-	p.closeTransport()
+	tr, pc := p.tr, p.pc
+	p.task(func() any {
+		if qc != nil {
+			_ = qc.CloseWithError(quic.ApplicationErrorCode(code), reason)
+		}
+		if tr != nil {
+			_ = tr.Close()
+		}
+		if pc != nil {
+			_ = pc.Close()
+		}
+		return closeDone{}
+	})
 }
 
 // peerServer serves the Peer calls of one connection of a pair. Each call goes to the pair. The
