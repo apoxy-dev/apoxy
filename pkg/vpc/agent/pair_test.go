@@ -3,19 +3,24 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/quic-go/quic-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
+	"gvisor.dev/gvisor/pkg/tcpip/stack"
 
 	"github.com/apoxy-dev/apoxy/pkg/vpc/identity"
 	"github.com/apoxy-dev/apoxy/pkg/vpc/internal/proc"
@@ -302,6 +307,8 @@ func TestPairHeldServerInitial(t *testing.T) {
 	}
 	require.Equal(t, slot2, slotOf(b2.addr), "b has a session on relay-2")
 	echo(t, b.stack, b1.addr, 9000)
+	// b2 takes the packet of a with no answer, so b starts no dial to a.
+	discard(t, b.stack, b2.addr, 9000)
 	a.hasRoutes(t, slot2)
 
 	// The answers of b on relay-2 drop, so the dial of a to b2 waits while b has its Initial.
@@ -321,6 +328,160 @@ func TestPairHeldServerInitial(t *testing.T) {
 	for end := time.Now().Add(peerCallTimeout); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
 		require.Equal(t, want, pairIDs(a), "a keeps one pair")
 	}
+}
+
+// discard reads the UDP packets to addr:port and sends no answer, so the stack sends no ICMP error.
+func discard(t *testing.T, s *stack.Stack, addr netip.Addr, port uint16) {
+	t.Helper()
+	c, err := gonet.DialUDP(s, fullAddr(addr, port), nil, netProto(addr))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = c.Close() })
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			if _, _, err := c.ReadFrom(buf); err != nil {
+				return
+			}
+		}
+	}()
+}
+
+// openTo reports whether ta has an open pair to the channel address of addr.
+func openTo(ta *testAgent, addr netip.Addr) bool {
+	return slices.ContainsFunc(pairsOf(ta), func(s pairSnap) bool { return s.open && s.flow.peer == channelOf(addr) })
+}
+
+// holdConn holds the PSP data packets to the address to while hold is set, and sends each one after
+// delay. It keeps the send time of each of these packets.
+type holdConn struct {
+	net.PacketConn
+	to    string
+	delay time.Duration
+
+	mu   sync.Mutex
+	hold bool
+	held [][]byte
+	addr net.Addr
+	sent []time.Time
+}
+
+func (c *holdConn) WriteTo(p []byte, addr net.Addr) (int, error) {
+	if addr.String() != c.to || !isPSP(p) {
+		return c.PacketConn.WriteTo(p, addr)
+	}
+	b := bytes.Clone(p)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sent, c.addr = append(c.sent, time.Now()), addr
+	if c.hold {
+		c.held = append(c.held, b)
+	} else {
+		c.later(b)
+	}
+	return len(p), nil
+}
+
+// later sends b after delay.
+func (c *holdConn) later(b []byte) {
+	addr := c.addr
+	time.AfterFunc(c.delay, func() { _, _ = c.PacketConn.WriteTo(b, addr) })
+}
+
+func (c *holdConn) setHold() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.hold = true
+}
+
+// holding returns the number of held packets.
+func (c *holdConn) holding() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.held)
+}
+
+// release sends the held packets after delay, holds no more packets, and returns the time.
+func (c *holdConn) release() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, b := range c.held {
+		c.later(b)
+	}
+	c.hold, c.held = false, nil
+	return time.Now()
+}
+
+// sentAfter returns the send times of the packets that c sent after at, from base.
+func (c *holdConn) sentAfter(at, base time.Time) []time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []time.Duration
+	for _, s := range c.sent {
+		if s.After(at) {
+			out = append(out, s.Sub(base))
+		}
+	}
+	return out
+}
+
+// TestPairEndedDialCloses ends a dial of a to the second address of b while the server of b is in its
+// handshake. The dial takes the answer of b after one RTT and closes, so the server of b sends no more
+// packets, and no relay data comes to a after that.
+func TestPairEndedDialCloses(t *testing.T) {
+	t.Parallel()
+	const rtt = 100 * time.Millisecond
+	w, r1, r2, _ := cutRelays(t)
+	in := &countConn{}
+	a := w.agent(t, "a", r1, agentOptions{direct: true, wrap: func(c net.PacketConn) net.PacketConn { return in.wrap(c) }})
+	ea := a.attached(t)
+	hold := &holdConn{to: r2.psp, delay: rtt}
+	b := w.agent(t, "b", r1, agentOptions{direct: true, sessions: 2, relays: r1.refs(r2), wrap: func(c net.PacketConn) net.PacketConn {
+		hold.PacketConn = c
+		return hold
+	}})
+	b1, b2 := b.attached(t), b.attached(t)
+	_, slot2 := slotAddr(2)
+	if slotOf(b1.addr) == slot2 {
+		b1, b2 = b2, b1
+	}
+	require.Equal(t, slot2, slotOf(b2.addr), "b has a session on relay-2")
+	echo(t, b.stack, b1.addr, 9000)
+	// b2 takes the packet of a with no answer, so b starts no dial to a.
+	discard(t, b.stack, b2.addr, 9000)
+	a.hasRoutes(t, slot2)
+	relay1, err := netip.ParseAddrPort(r1.psp)
+	require.NoError(t, err)
+
+	// The answers of b on relay-2 wait, so the dial of a to b2 waits while the server of b is in its handshake.
+	hold.setHold()
+	start := time.Now()
+	send(t, a.stack, ea.addr, b2.addr, 9000, "a to b2")
+	require.Eventually(t, func() bool { return len(pairsOf(b)) == 1 }, 5*time.Second, 10*time.Millisecond, "b accepts the dial of a to b2")
+	require.Eventually(t, func() bool { return hold.holding() > 0 }, 5*time.Second, 10*time.Millisecond, "the server of b answers")
+	ping(t, a.stack, ea.addr, b1.addr, 9000, "a to b1")
+	require.Eventually(t, func() bool { return openTo(a, b1.addr) }, 5*time.Second, 10*time.Millisecond, "the pair to b1 opens")
+	// The pair to b2 ends at the open of the pair to b1, and then the answers of b go out.
+	released := hold.release()
+	quiet := released.Add(rtt + 200*time.Millisecond)
+	directPair(t, a, "a")
+	require.Eventually(t, func() bool {
+		return slices.ContainsFunc(b.a.Status().Direct, func(d DirectStatus) bool { return d.State == DirectDirect })
+	}, pairWait, 20*time.Millisecond, "b has a direct path to a")
+	// The last packet of b comes to a one RTT after b sends it.
+	from := time.Now().Add(500 * time.Millisecond)
+	if q := quiet.Add(rtt); q.After(from) {
+		from = q
+	}
+	time.Sleep(time.Until(from))
+	got := in.got(relay1)
+	// Without a close, the server of b sends again until its handshake timeout.
+	end := start.Add(peerCallTimeout + 500*time.Millisecond)
+	if e := from.Add(2 * time.Second); e.After(end) {
+		end = e
+	}
+	time.Sleep(time.Until(end))
+	assert.Empty(t, hold.sentAfter(quiet, released), "the server of b sends no packets one RTT after the release")
+	assert.Equal(t, got, in.got(relay1), "a gets no PSP packets from relay-1 after the direct path and the close")
 }
 
 // TestPairClaims gives two peers of a one prefix: the first pair holds it until it ends. The path to
