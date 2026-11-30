@@ -724,3 +724,65 @@ func TestMeshSessionEnds(t *testing.T) {
 		})
 	}
 }
+
+// TestMeshVPCAfterRecords checks a VPC that a relay starts after a member sent its records: the
+// agents of the VPC must get those routes with no new change of the member.
+func TestMeshVPCAfterRecords(t *testing.T) {
+	vpcB := relay.VPCKey{Project: project, UID: "vpc-b"}
+	refB := &dpv1.VPCRef{ProjectId: vpcB.Project, VpcUid: vpcB.UID}
+	netB := relay.Network{ID: 0x5678, Name: "net-b"}
+	cases := []struct {
+		name  string
+		again bool // relay-2 served vpc-b before, and serves it again.
+	}{
+		{name: "VPC that is new on the relay"},
+		{name: "VPC that the relay serves again", again: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e1, e2 := newMesh(t, envOpts{}, envOpts{})
+			e1.r.AddVPC(vpcB, netB)
+			if tc.again {
+				e2.r.AddVPC(vpcB, netB)
+			}
+			b := e1.dialIn(t, vpcB, "agent-b")
+			b.open(dpv1.Mode_MODE_QUIC)
+			origin := b.attachIn(refB, "fd00:b::/64").GetAttachmentId()
+			if tc.again {
+				// relay-2 has the records of vpc-b when its agent has the route. Then the VPC ends there.
+				w := e2.dialIn(t, vpcB, "watcher-old")
+				w.open(dpv1.Mode_MODE_QUIC)
+				w.attachIn(refB)
+				w.waitRoute("fd00:b::/64", true)
+				e2.r.RemoveVPC(vpcB)
+				w.closed()
+			} else {
+				// One Presence call has the records of the VPCs of the tenant in order: relay-2 has the
+				// records of vpc-b when its agent of vpc-a has the route of a later attachment.
+				a := e1.dial(t, "agent-a")
+				a.open(dpv1.Mode_MODE_QUIC)
+				a.attach("fd00:a::/64")
+				w := e2.dial(t, "watcher-a")
+				w.open(dpv1.Mode_MODE_QUIC)
+				w.attach()
+				w.waitRoute("fd00:a::/64", true)
+			}
+
+			e2.r.AddVPC(vpcB, netB)
+			var w *agent
+			require.Eventually(t, func() bool {
+				c, err := e2.dialVPC(t, vpcB.UID, "watcher-b")
+				if err != nil {
+					return false
+				}
+				if _, err := c.session(hello(dpv1.Mode_MODE_QUIC)); err != nil {
+					return false
+				}
+				w = c
+				return true
+			}, wait, 50*time.Millisecond)
+			w.attachIn(refB)
+			assert.Equal(t, origin, w.waitRoute("fd00:b::/64", true).GetOrigin())
+		})
+	}
+}

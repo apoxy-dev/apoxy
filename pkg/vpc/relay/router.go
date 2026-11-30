@@ -589,12 +589,13 @@ func (r *Router) startV(key VPCKey, n Network) {
 	v := &vChild{key: key, net: n, box: proc.NewMailbox(0), down: &proc.Values{}, up: &proc.Values{}, cancel: cancel}
 	proc.Store(v.down, keyNetwork, &n)
 	proc.Store(v.down, keyTrust, r.trustOf(key.Project))
+	// storeView finds V in r.vs: the parts that members gave before the start of V go to it now.
+	r.vs[key] = v
 	for c := range r.mall {
 		if !c.ending && c.parts[key] != nil {
 			r.storeView(c, key)
 		}
 	}
-	r.vs[key] = v
 	proc.Watch(ctx, v.up, func([]string) { r.box.Send(vUpChanged{v: v}) })
 	startVPC(r, v)
 	if r.draining {
