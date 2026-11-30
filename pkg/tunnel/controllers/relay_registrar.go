@@ -57,7 +57,7 @@ func leaseDurationSeconds(d time.Duration) int32 {
 type RelayRegistrar struct {
 	leaseClient     client.Client
 	relayClient     client.Client
-	relay           Relay
+	name            string
 	id              string
 	addresses       []string
 	hostname        string
@@ -99,11 +99,12 @@ func WithHostname(h string) RegistrarOption {
 	return func(r *RelayRegistrar) { r.hostname = h }
 }
 
-// NewRelayRegistrar creates a RelayRegistrar. id is the TLS name of the
-// relay. A nil networkSelector selects all networks.
+// NewRelayRegistrar creates a RelayRegistrar. name is the name of the Relay
+// object and id is the TLS name of the relay. A nil networkSelector selects
+// all networks.
 func NewRelayRegistrar(
 	leaseClient, relayClient client.Client,
-	relay Relay,
+	name string,
 	id string,
 	addresses []string,
 	networkSelector *metav1.LabelSelector,
@@ -112,7 +113,7 @@ func NewRelayRegistrar(
 	r := &RelayRegistrar{
 		leaseClient:     leaseClient,
 		relayClient:     relayClient,
-		relay:           relay,
+		name:            name,
 		id:              id,
 		addresses:       addresses,
 		networkSelector: networkSelector,
@@ -142,16 +143,16 @@ func (r *RelayRegistrar) Start(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
-			slog.Info("Relay registrar shutting down", "relay", r.relay.Name())
+			slog.Info("Relay registrar shutting down", "relay", r.name)
 			return ctx.Err()
 		case <-ticker.C:
 			relayCreated, err := r.ensureRelay(ctx)
 			if err != nil {
-				slog.Warn("Failed to restore relay registration", "relay", r.relay.Name(), "error", err)
+				slog.Warn("Failed to restore relay registration", "relay", r.name, "error", err)
 			}
 			leaseCreated, leaseErr := r.renewLease(ctx)
 			if leaseErr != nil {
-				slog.Warn("Failed to renew relay lease", "relay", r.relay.Name(), "error", leaseErr)
+				slog.Warn("Failed to renew relay lease", "relay", r.name, "error", leaseErr)
 			}
 			if err == nil && leaseErr == nil {
 				r.renewed(failed || relayCreated || leaseCreated)
@@ -174,13 +175,13 @@ func (r *RelayRegistrar) registerWithRetry(ctx context.Context) error {
 	for {
 		if _, err := r.ensureRelay(ctx); err == nil {
 			if _, err := r.renewLease(ctx); err == nil {
-				slog.Info("Relay registered", "relay", r.relay.Name())
+				slog.Info("Relay registered", "relay", r.name)
 				return nil
 			} else {
-				slog.Warn("Failed to acquire relay lease, retrying", "relay", r.relay.Name(), "delay", delay, "error", err)
+				slog.Warn("Failed to acquire relay lease, retrying", "relay", r.name, "delay", delay, "error", err)
 			}
 		} else {
-			slog.Warn("Failed to register relay, retrying", "relay", r.relay.Name(), "delay", delay, "error", err)
+			slog.Warn("Failed to register relay, retrying", "relay", r.name, "delay", delay, "error", err)
 		}
 
 		select {
@@ -196,7 +197,7 @@ func (r *RelayRegistrar) registerWithRetry(ctx context.Context) error {
 // whether it did. An object with other values gets those of this relay.
 func (r *RelayRegistrar) ensureRelay(ctx context.Context) (bool, error) {
 	existing := &vpcv1alpha1.Relay{}
-	err := r.relayClient.Get(ctx, client.ObjectKey{Name: r.relay.Name()}, existing)
+	err := r.relayClient.Get(ctx, client.ObjectKey{Name: r.name}, existing)
 	if apierrors.IsNotFound(err) {
 		return true, r.createRelay(ctx)
 	}
@@ -218,14 +219,14 @@ func (r *RelayRegistrar) ensureRelay(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("failed to update relay: %w", err)
 	}
 	slog.Info("Updated relay object to the values of this relay",
-		"relay", r.relay.Name(), "id", r.id, "old_id", oldID,
+		"relay", r.name, "id", r.id, "old_id", oldID,
 		"addresses", r.addresses, "old_addresses", old)
 	return false, nil
 }
 
 func (r *RelayRegistrar) createRelay(ctx context.Context) error {
 	relay := &vpcv1alpha1.Relay{
-		ObjectMeta: metav1.ObjectMeta{Name: r.relay.Name()},
+		ObjectMeta: metav1.ObjectMeta{Name: r.name},
 		Spec: vpcv1alpha1.RelaySpec{
 			ID:              r.id,
 			Addresses:       r.addresses,
@@ -239,7 +240,7 @@ func (r *RelayRegistrar) createRelay(ctx context.Context) error {
 		}
 		return fmt.Errorf("failed to create relay: %w", err)
 	}
-	slog.Info("Created relay object", "relay", r.relay.Name())
+	slog.Info("Created relay object", "relay", r.name)
 	return nil
 }
 
@@ -247,7 +248,7 @@ func (r *RelayRegistrar) createRelay(ctx context.Context) error {
 // created it.
 func (r *RelayRegistrar) renewLease(ctx context.Context) (bool, error) {
 	now := metav1.NewMicroTime(r.now())
-	key := client.ObjectKey{Namespace: r.leaseNamespace, Name: LeaseName(r.relay.Name())}
+	key := client.ObjectKey{Namespace: r.leaseNamespace, Name: LeaseName(r.name)}
 
 	existing := &apoxycoordv1.Lease{}
 	err := r.leaseClient.Get(ctx, key, existing)
@@ -258,7 +259,7 @@ func (r *RelayRegistrar) renewLease(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("failed to get lease: %w", err)
 	}
 
-	existing.Spec.HolderIdentity = ptr.To(r.relay.Name())
+	existing.Spec.HolderIdentity = ptr.To(r.name)
 	existing.Spec.LeaseDurationSeconds = ptr.To(leaseDurationSeconds(r.leaseDuration))
 	existing.Spec.RenewTime = &now
 	if existing.Spec.AcquireTime == nil {
@@ -279,9 +280,9 @@ func (r *RelayRegistrar) renewLease(ctx context.Context) (bool, error) {
 
 func (r *RelayRegistrar) createLease(ctx context.Context, now metav1.MicroTime) error {
 	lease := &apoxycoordv1.Lease{
-		ObjectMeta: metav1.ObjectMeta{Namespace: r.leaseNamespace, Name: LeaseName(r.relay.Name())},
+		ObjectMeta: metav1.ObjectMeta{Namespace: r.leaseNamespace, Name: LeaseName(r.name)},
 		Spec: coordinationv1.LeaseSpec{
-			HolderIdentity:       ptr.To(r.relay.Name()),
+			HolderIdentity:       ptr.To(r.name),
 			LeaseDurationSeconds: ptr.To(leaseDurationSeconds(r.leaseDuration)),
 			AcquireTime:          &now,
 			RenewTime:            &now,
@@ -293,18 +294,18 @@ func (r *RelayRegistrar) createLease(ctx context.Context, now metav1.MicroTime) 
 	return nil
 }
 
-// Drain deletes the relay's Lease and Relay objects. Wire it to
-// Relay.SetOnShutdown; it does not stop the renewal loop.
+// Drain deletes the relay's Lease and Relay objects. Call it when the relay
+// shuts down; it does not stop the renewal loop.
 func (r *RelayRegistrar) Drain(ctx context.Context) {
 	lease := &apoxycoordv1.Lease{
-		ObjectMeta: metav1.ObjectMeta{Namespace: r.leaseNamespace, Name: LeaseName(r.relay.Name())},
+		ObjectMeta: metav1.ObjectMeta{Namespace: r.leaseNamespace, Name: LeaseName(r.name)},
 	}
 	if err := r.leaseClient.Delete(ctx, lease); err != nil && !apierrors.IsNotFound(err) {
-		slog.Error("Failed to delete relay lease during drain", "relay", r.relay.Name(), "error", err)
+		slog.Error("Failed to delete relay lease during drain", "relay", r.name, "error", err)
 	}
 
-	relay := &vpcv1alpha1.Relay{ObjectMeta: metav1.ObjectMeta{Name: r.relay.Name()}}
+	relay := &vpcv1alpha1.Relay{ObjectMeta: metav1.ObjectMeta{Name: r.name}}
 	if err := r.relayClient.Delete(ctx, relay); err != nil && !apierrors.IsNotFound(err) {
-		slog.Error("Failed to delete relay object during drain", "relay", r.relay.Name(), "error", err)
+		slog.Error("Failed to delete relay object during drain", "relay", r.name, "error", err)
 	}
 }

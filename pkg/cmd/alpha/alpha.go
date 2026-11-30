@@ -7,6 +7,8 @@ import (
 var alphaCmd = &cobra.Command{
 	Use:   "alpha",
 	Short: "Alpha features that are still under development",
+	// An unknown subcommand, such as a removed one, is an error and not the help.
+	Args: cobra.NoArgs,
 	Run: func(cmd *cobra.Command, args []string) {
 		cmd.Help()
 	},
@@ -18,7 +20,5 @@ func Cmd() *cobra.Command {
 }
 
 func init() {
-	alphaCmd.AddCommand(tunnelCmd)
-	alphaCmd.AddCommand(vpcCmd)
 	alphaCmd.AddCommand(domainRecordResource.Build())
 }

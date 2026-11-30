@@ -3176,7 +3176,7 @@ export interface components {
         /**
          * @description TunnelMetrics is the snapshot returned by tunnels/<name>/metrics. It has no nested table, so it takes no include token.
          *
-         *     A Tunnel is one agent connection to a relay, so the snapshot covers that connection alone: an agent that reconnects gets a new Tunnel, and its history starts over with it.
+         *     A Tunnel is one VPC attachment on a relay, so the snapshot covers that attachment alone: an agent that attaches again gets a new Tunnel, and its history starts over with it.
          */
         "com.github.apoxy-dev.apoxy.api.metrics.v1alpha1.TunnelMetrics": {
             /** @description APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources */
@@ -3234,7 +3234,7 @@ export interface components {
             totalCount?: number;
             /** @description Truncated is set when top cut a leaf list. */
             truncated?: boolean;
-            /** @description Tunnels is present only with include=tunnels. A tunnel is one agent connection, so a reconnect is a new tunnel with a history of its own. */
+            /** @description Tunnels is present only with include=tunnels. A tunnel is one VPC attachment, so a new attachment is a new tunnel with a history of its own. */
             tunnels?: components["schemas"]["com.github.apoxy-dev.apoxy.api.metrics.v1alpha1.VPCTunnelMetrics"][];
             /** @description Units maps a measure name to its display unit. */
             units?: {
@@ -3397,11 +3397,7 @@ export interface components {
             /** @description Certs of the agent with NotBefore at or before this time are revoked. */
             revokedAt?: components["schemas"]["io.k8s.apimachinery.pkg.apis.meta.v1.Time"];
         };
-        /**
-         * @description EgressGatewaySpec configures per-network egress-gateway (exit-node) semantics: agents may advertise default routes and the relay SNATs strictly within this network's routing domain.
-         *
-         *     NOTE: the current relay implementation is a relay-global boolean, so this field is not honored until per-network routing-domain semantics land in the relay router (APO-729).
-         */
+        /** @description EgressGatewaySpec configures per-network egress-gateway (exit-node) semantics. The relays ignore it: they refuse a default route from an agent. */
         "com.github.apoxy-dev.apoxy.api.vpc.v1alpha1.EgressGatewaySpec": {
             /** @description Whether the egress gateway is enabled. Default is false. */
             enabled?: boolean;
@@ -3416,7 +3412,7 @@ export interface components {
              */
             id: string;
         };
-        /** @description Relay tracks one relay instance serving tunnel connections. */
+        /** @description Relay tracks one relay instance that serves VPC attachments. */
         "com.github.apoxy-dev.apoxy.api.vpc.v1alpha1.Relay": {
             /** @description APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources */
             apiVersion?: string;
@@ -3469,7 +3465,7 @@ export interface components {
         };
         "com.github.apoxy-dev.apoxy.api.vpc.v1alpha1.RelayStatus": {
             conditions?: components["schemas"]["io.k8s.apimachinery.pkg.apis.meta.v1.Condition"][];
-            /** @description Alive-and-accepting. Flipped by the lease watcher on expiry/renewal transitions (crash) and by the relay itself at drain start. The only liveness signal consumers see; count connections via Tunnels by relayRef. */
+            /** @description Alive-and-accepting. Flipped by the lease watcher on expiry/renewal transitions (crash) and by the relay itself at drain start. The only liveness signal consumers see; count attachments via Tunnels by relayRef. */
             ready?: boolean;
         };
         /** @description RevokedAgent is one entry of the VPC revocation list. A cert fails when its SAN names this agent and its NotBefore is at or before RevokedAt. Entries are dropped when all certs they match have expired. */
@@ -3482,7 +3478,7 @@ export interface components {
             /** @description Revoke time. */
             revokedAt: components["schemas"]["io.k8s.apimachinery.pkg.apis.meta.v1.Time"];
         };
-        /** @description Tunnel tracks one live connection - the Endpoints analog to VPCService's Service. Created complete by the owning relay at connect, deleted at disconnect, never patched in steady state, and never user-authored. The name is the connection ID; metadata labels carry the agent-declared labels plus the relay-stamped identity labels (LabelNetwork, LabelTunnelName, LabelAgentInstance). */
+        /** @description Tunnel tracks one VPC attachment of a host - the Endpoints analog to VPCService's Service. The relay creates it complete when the host attaches and deletes it when the attachment ends. It is never patched in steady state and never user-authored. The name is the attachment ID; metadata labels carry the agent-declared labels plus the relay identity labels (LabelNetwork, LabelTunnelName). */
         "com.github.apoxy-dev.apoxy.api.vpc.v1alpha1.Tunnel": {
             /** @description APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources */
             apiVersion?: string;
@@ -3491,12 +3487,12 @@ export interface components {
             /** @default {} */
             metadata: components["schemas"]["io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta"];
             /**
-             * @description Spec is the specification of the connection.
+             * @description Spec is the specification of the attachment.
              * @default {}
              */
             spec: components["schemas"]["com.github.apoxy-dev.apoxy.api.vpc.v1alpha1.TunnelSpec"];
             /**
-             * @description Status is the status of the connection.
+             * @description Status is the status of the attachment.
              * @default {}
              */
             status: components["schemas"]["com.github.apoxy-dev.apoxy.api.vpc.v1alpha1.TunnelStatus"];
@@ -3519,23 +3515,23 @@ export interface components {
              */
             name: string;
         };
-        /** @description TunnelSpec carries the connection's immutable joins, stamped by the owning relay at create. */
+        /** @description TunnelSpec carries the immutable joins of the attachment, set by the owning relay at create. */
         "com.github.apoxy-dev.apoxy.api.vpc.v1alpha1.TunnelSpec": {
             /**
-             * @description The VPCNetwork the connection belongs to.
+             * @description The VPCNetwork of the attachment.
              * @default {}
              */
             networkRef: components["schemas"]["com.github.apoxy-dev.apoxy.api.vpc.v1alpha1.VPCNetworkRef"];
             /**
-             * @description The relay terminating the connection.
+             * @description The relay that holds the attachment.
              * @default {}
              */
             relayRef: components["schemas"]["com.github.apoxy-dev.apoxy.api.vpc.v1alpha1.RelayRef"];
         };
         "com.github.apoxy-dev.apoxy.api.vpc.v1alpha1.TunnelStatus": {
-            /** @description Overlay addresses allocated to the connection by the owning relay from its leased blocks. Dual-stack: one IPv6 ULA prefix plus one IPv4 CGNAT address for egress through the connection (ingress never rides v4). */
+            /** @description Overlay addresses of the attachment. The owning relay gives one IPv6 ULA /96 from its leased blocks. */
             addresses?: string[];
-            /** @description Agent-declared prefixes reachable behind this connection, bounded by credential claims and rejected by the relay when out of bounds. */
+            /** @description IPv6 prefixes behind this attachment that the agent advertises and the relay accepts. The relay refuses a default route, an IPv4 prefix and a prefix that overlaps the VPC. */
             advertisedRoutes?: string[];
         };
         /** @description VPCNetwork is a private connectivity domain: the routing and key domain that Tunnels and compute vpc bindings attach to. */
@@ -3557,9 +3553,9 @@ export interface components {
              */
             status: components["schemas"]["com.github.apoxy-dev.apoxy.api.vpc.v1alpha1.VPCNetworkStatus"];
         };
-        /** @description VPCNetworkCredentials carries the network's connect credential. */
+        /** @description VPCNetworkCredentials carries the secret token of the network. */
         "com.github.apoxy-dev.apoxy.api.vpc.v1alpha1.VPCNetworkCredentials": {
-            /** @description Bearer token for authenticating with the network's relays. */
+            /** @description Secret token of the network. The relays do not accept it: a host connects with a certificate from apoxy vpc connect or apoxy vpc enroll. */
             token?: string;
         };
         /** @description VPCNetworkDNS is the DNS configuration pushed to attaching tunnels and vpc-bound sandboxes. Mirrors the wire ConnectResponse.DNS shape. */
@@ -3595,7 +3591,7 @@ export interface components {
         "com.github.apoxy-dev.apoxy.api.vpc.v1alpha1.VPCNetworkSpec": {
             /** @description DNS pushed to attaching tunnels and vpc-bound sandboxes. */
             dns?: components["schemas"]["com.github.apoxy-dev.apoxy.api.vpc.v1alpha1.VPCNetworkDNS"];
-            /** @description Per-network egress-gateway (exit-node) semantics. Not honored until the relay router implements per-network routing domains (APO-729). */
+            /** @description Per-network egress-gateway (exit-node) semantics. The relays ignore it. */
             egressGateway?: components["schemas"]["com.github.apoxy-dev.apoxy.api.vpc.v1alpha1.EgressGatewaySpec"];
             /**
              * Format: int32
@@ -3606,7 +3602,7 @@ export interface components {
         "com.github.apoxy-dev.apoxy.api.vpc.v1alpha1.VPCNetworkStatus": {
             /** @description Conditions: Ready, InfraProvisioned. */
             conditions?: components["schemas"]["io.k8s.apimachinery.pkg.apis.meta.v1.Condition"][];
-            /** @description Credentials for authenticating with the network's relays. */
+            /** @description Credentials of the network. */
             credentials?: components["schemas"]["com.github.apoxy-dev.apoxy.api.vpc.v1alpha1.VPCNetworkCredentials"];
             /** @description The ULA prefix of the network's overlay address space. Relay discovery is a live list of Relay objects, not derived state here. */
             overlayCIDR?: string;
@@ -3651,10 +3647,10 @@ export interface components {
         };
         /** @description VPCServiceEndpoint is one live member of the service. */
         "com.github.apoxy-dev.apoxy.api.vpc.v1alpha1.VPCServiceEndpoint": {
-            /** @description The member's overlay addresses. Plural per member (dual-stack); only the IPv6 ULA is published to the shared DNS zone. */
+            /** @description The overlay addresses of the member: the IPv6 ULA /96 of its attachment, with the agent address as the host bits. */
             addresses?: string[];
             /**
-             * @description The member Tunnel (one connection).
+             * @description The member Tunnel (one attachment).
              * @default {}
              */
             tunnelRef: components["schemas"]["com.github.apoxy-dev.apoxy.api.vpc.v1alpha1.TunnelRef"];

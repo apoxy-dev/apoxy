@@ -1,5 +1,6 @@
-// Package vpc provides the `apoxy vpc` command tree for managing
-// vpc.apoxy.dev objects: networks, services, relays, and tunnels.
+// Package vpc provides the `apoxy vpc` command tree: it connects hosts to VPC
+// networks and manages vpc.apoxy.dev objects (networks, services, relays and
+// tunnels).
 package vpc
 
 import (
@@ -59,7 +60,7 @@ var vpcTunnelResource = &resource.ResourceCommand[*vpcv1alpha1.Tunnel, *vpcv1alp
 	Use:      "tunnel",
 	Aliases:  []string{"tunnels"},
 	Short:    "Inspect tunnels",
-	Long:     `Tunnel objects represent live agent connections and are read-only from the CLI.`,
+	Long:     `Tunnel objects represent live VPC attachments and are read-only from the CLI.`,
 	KindName: "tunnel",
 	ClientFunc: func(c *rest.APIClient) resource.ResourceClient[*vpcv1alpha1.Tunnel, *vpcv1alpha1.TunnelList] {
 		return c.VpcV1alpha1().Tunnels()
@@ -74,11 +75,14 @@ var vpcTunnelResource = &resource.ResourceCommand[*vpcv1alpha1.Tunnel, *vpcv1alp
 func Cmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "vpc",
-		Short:   "Manage VPC networking objects",
-		Long:    `Manage vpc.apoxy.dev objects: networks, services, relays, and tunnels.`,
+		Short:   "Connect hosts to VPC networks and manage VPC networking objects",
+		Long:    `Connect hosts to VPC networks, and manage vpc.apoxy.dev objects: networks, services, relays, and tunnels.`,
 		Aliases: []string{"vpcs"},
 	}
 	cmd.AddCommand(
+		ConnectCmd(),
+		EnrollCmd(),
+		StatusCmd(),
 		vpcNetworkResource.Build(),
 		vpcServiceResource.Build(),
 		readOnly(vpcRelayResource.Build()),

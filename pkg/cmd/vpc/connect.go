@@ -61,7 +61,7 @@ var apiClient = apoxyconfig.DefaultAPIClient
 // replace it.
 var loadConfig = apoxyconfig.Load
 
-// ConnectCmd returns the connect command. It is in the alpha command tree.
+// ConnectCmd returns the connect command.
 func ConnectCmd() *cobra.Command {
 	var o connectOptions
 	cmd := &cobra.Command{
@@ -77,7 +77,7 @@ Data to the relay starts on QUIC, moves to PSP when the PSP probe to the relay
 passes, and stays on QUIC when the probe fails.
 
 With --identity, the host connects with the certificate of an identity file
-from "apoxy alpha vpc enroll". It makes no API call and needs no API key. The
+from "apoxy vpc enroll". It makes no API call and needs no API key. The
 file names the network, so the command takes no VPC argument. When the file
 gets a new certificate, the host uses it with no restart.`,
 		Args: cobra.MaximumNArgs(1),
@@ -113,8 +113,8 @@ func (o *connectOptions) addFlags(cmd *cobra.Command) {
 	f.StringVar(&o.tunIfname, "tun-ifname", "apoxy0", "Name of the TUN device of the tun driver.")
 	f.IntVar(&o.relays, "relays", 2, "Relay connections to keep, 1 to 3, each on its own relay. Each connection has its own VPC address.")
 	f.IntVar(&o.mtu, "mtu", 0, fmt.Sprintf("Device MTU, %d to %d. 0 uses the VPC MTU when the path to the relay carries it, else %d.", psp.DefaultMTU, psp.MaxMTU, psp.DefaultMTU))
-	f.StringVar(&o.adminAddr, "admin-addr", "", "Unix socket path of a local HTTP API that adds and removes attachments and gives the status for \"apoxy alpha vpc status\". Only this user and root can use it. Empty disables the API.")
-	f.StringVar(&o.identity, "identity", "", "Path of an identity file from \"apoxy alpha vpc enroll\". The host connects with its certificate and makes no API call. Many hosts can use one file, each with its own --name.")
+	f.StringVar(&o.adminAddr, "admin-addr", "", "Unix socket path of a local HTTP API that adds and removes attachments and gives the status for \"apoxy vpc status\". Only this user and root can use it. Empty disables the API.")
+	f.StringVar(&o.identity, "identity", "", "Path of an identity file from \"apoxy vpc enroll\". The host connects with its certificate and makes no API call. Many hosts can use one file, each with its own --name.")
 }
 
 // agentConfig maps the flags to the agent config and the driver. host is the
@@ -282,7 +282,7 @@ func connectError(err error) error {
 		return fmt.Errorf("this version of the Apoxy CLI (%s) is too old for the VPC: %w; run \"apoxy upgrade\" and connect again", build.BuildVersion, err)
 	}
 	if expired := (*identity.ExpiredError)(nil); errors.As(err, &expired) {
-		return fmt.Errorf("%w; run \"apoxy alpha vpc enroll\" again and replace the file", err)
+		return fmt.Errorf("%w; run \"apoxy vpc enroll\" again and replace the file", err)
 	}
 	return err
 }

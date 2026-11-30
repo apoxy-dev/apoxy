@@ -14,42 +14,37 @@ import (
 )
 
 const (
-	// LabelNetwork is stamped by the relay on every Tunnel with the name of
-	// the VPCNetwork the connection belongs to. Scopes VPCService selection.
+	// LabelNetwork is set by the relay on every Tunnel to the name of the
+	// VPCNetwork of the attachment. Scopes VPCService selection.
 	LabelNetwork = "vpc.apoxy.dev/network"
 
-	// LabelTunnelName is stamped by the relay with the wire connect name
-	// (the /v1/tunnel/:name path segment). Migration-minted VPCServices
-	// select on it so legacy DNS names keep resolving.
+	// LabelTunnelName is set by the relay to the name that the agent gave.
+	// Migration-minted VPCServices select on it so legacy DNS names keep
+	// resolving.
 	LabelTunnelName = "tunnel.apoxy.dev/name"
-
-	// LabelAgentInstance is stamped by the relay with the agent process's
-	// instance UUID (carried in the connect request), grouping the Tunnels of
-	// one agent process across relays.
-	LabelAgentInstance = "vpc.apoxy.dev/agent-instance"
 )
 
-// TunnelSpec carries the connection's immutable joins, stamped by the owning
+// TunnelSpec carries the immutable joins of the attachment, set by the owning
 // relay at create.
 type TunnelSpec struct {
-	// The VPCNetwork the connection belongs to.
+	// The VPCNetwork of the attachment.
 	// +required
 	NetworkRef VPCNetworkRef `json:"networkRef"`
 
-	// The relay terminating the connection.
+	// The relay that holds the attachment.
 	// +required
 	RelayRef RelayRef `json:"relayRef"`
 }
 
 type TunnelStatus struct {
-	// Overlay addresses allocated to the connection by the owning relay from
-	// its leased blocks. Dual-stack: one IPv6 ULA prefix plus one IPv4 CGNAT
-	// address for egress through the connection (ingress never rides v4).
+	// Overlay addresses of the attachment. The owning relay gives one IPv6 ULA
+	// /96 from its leased blocks.
 	// +optional
 	Addresses []string `json:"addresses,omitempty,omitzero"`
 
-	// Agent-declared prefixes reachable behind this connection, bounded by
-	// credential claims and rejected by the relay when out of bounds.
+	// IPv6 prefixes behind this attachment that the agent advertises and the
+	// relay accepts. The relay refuses a default route, an IPv4 prefix and a
+	// prefix that overlaps the VPC.
 	// +optional
 	AdvertisedRoutes []string `json:"advertisedRoutes,omitempty,omitzero"`
 }
@@ -74,21 +69,21 @@ func (ps *TunnelStatus) CopyTo(obj resource.ObjectWithStatusSubResource) {
 // +genclient:nonNamespaced
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
-// Tunnel tracks one live connection - the Endpoints analog to VPCService's
-// Service. Created complete by the owning relay at connect, deleted at
-// disconnect, never patched in steady state, and never user-authored. The
-// name is the connection ID; metadata labels carry the agent-declared labels
-// plus the relay-stamped identity labels (LabelNetwork, LabelTunnelName,
-// LabelAgentInstance).
+// Tunnel tracks one VPC attachment of a host - the Endpoints analog to
+// VPCService's Service. The relay creates it complete when the host attaches
+// and deletes it when the attachment ends. It is never patched in steady
+// state and never user-authored. The name is the attachment ID; metadata
+// labels carry the agent-declared labels plus the relay identity labels
+// (LabelNetwork, LabelTunnelName).
 type Tunnel struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
-	// Spec is the specification of the connection.
+	// Spec is the specification of the attachment.
 	// +required
 	Spec TunnelSpec `json:"spec,omitempty"`
 
-	// Status is the status of the connection.
+	// Status is the status of the attachment.
 	// +optional
 	Status TunnelStatus `json:"status,omitempty"`
 }
@@ -139,11 +134,11 @@ func (t *Tunnel) GetStatus() resource.StatusSubResource {
 
 func tunnelColumns() []metav1.TableColumnDefinition {
 	return []metav1.TableColumnDefinition{
-		{Name: "Name", Type: "string", Format: "name", Description: "Connection ID"},
+		{Name: "Name", Type: "string", Format: "name", Description: "Attachment ID"},
 		{Name: "Network", Type: "string", Description: "Owning VPCNetwork"},
-		{Name: "Relay", Type: "string", Description: "Terminating relay"},
+		{Name: "Relay", Type: "string", Description: "Relay that holds the attachment"},
 		{Name: "Addresses", Type: "string", Description: "Overlay addresses"},
-		{Name: "Age", Type: "string", Description: "Time since connect"},
+		{Name: "Age", Type: "string", Description: "Time since attach"},
 	}
 }
 

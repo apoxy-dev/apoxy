@@ -548,7 +548,7 @@ func TestConnectError(t *testing.T) {
 		{
 			name:     "cert of the identity file expired",
 			err:      &identity.ExpiredError{Path: "/etc/apoxy/identity.json", At: time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)},
-			wantText: `the certificate in identity file /etc/apoxy/identity.json expired at 2026-10-08T12:00:00Z; run "apoxy alpha vpc enroll" again and replace the file`,
+			wantText: `the certificate in identity file /etc/apoxy/identity.json expired at 2026-10-08T12:00:00Z; run "apoxy vpc enroll" again and replace the file`,
 		},
 	}
 	for _, tc := range cases {

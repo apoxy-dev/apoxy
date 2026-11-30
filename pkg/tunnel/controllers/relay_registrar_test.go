@@ -2,7 +2,6 @@ package controllers
 
 import (
 	"context"
-	"net/netip"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,20 +17,6 @@ import (
 	apoxycoordv1 "github.com/apoxy-dev/apoxy/api/coordination/v1"
 	vpcv1alpha1 "github.com/apoxy-dev/apoxy/api/vpc/v1alpha1"
 )
-
-// stubRelay is a minimal controllers.Relay used to drive the registrar. Only
-// Name is exercised; the setters are inert.
-type stubRelay struct{ name string }
-
-func (s stubRelay) Name() string                                                         { return s.name }
-func (s stubRelay) Address() netip.AddrPort                                              { return netip.AddrPort{} }
-func (s stubRelay) SetCredentials(string, string)                                        {}
-func (s stubRelay) RemoveCredentials(string)                                             {}
-func (s stubRelay) SetEgressGateway(bool)                                                {}
-func (s stubRelay) SetOnConnect(func(context.Context, string, string, Connection) error) {}
-func (s stubRelay) SetOnDisconnect(func(context.Context, string, string) error)          {}
-func (s stubRelay) DisconnectConnection(string)                                          {}
-func (s stubRelay) SetOnShutdown(func(context.Context))                                  {}
 
 func registrarScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
@@ -49,7 +34,7 @@ func newRegistrar(t *testing.T, now time.Time, objs ...client.Object) (*RelayReg
 		WithStatusSubresource(&vpcv1alpha1.Relay{}).
 		WithObjects(objs...).
 		Build()
-	r := NewRelayRegistrar(c, c, stubRelay{name: "r0"}, "relay.example", []string{"1.2.3.4:6081"}, nil)
+	r := NewRelayRegistrar(c, c, "r0", "relay.example", []string{"1.2.3.4:6081"}, nil)
 	r.now = func() time.Time { return now }
 	return r, c
 }
@@ -157,7 +142,7 @@ func TestRelayRegistrarEnsureRelay(t *testing.T) {
 			}
 			_, base := newRegistrar(t, time.Unix(1_700_000_000, 0), objs...)
 			c := &writeCountClient{Client: base, failUpdates: tc.failUpdates}
-			r := NewRelayRegistrar(c, c, stubRelay{name: "r0"}, id, addrs, selector, WithHostname(hostname))
+			r := NewRelayRegistrar(c, c, "r0", id, addrs, selector, WithHostname(hostname))
 
 			var created bool
 			var err error
@@ -232,7 +217,7 @@ func TestRelayRegistrarRecoversAfterRestoredObjectsDisappear(t *testing.T) {
 	}
 	_, base := newRegistrar(t, now, lease)
 	leaseClient := &deleteLeaseOnUpdateClient{Client: base, deleteOnNextUpdate: true}
-	r := NewRelayRegistrar(leaseClient, base, stubRelay{name: "r0"}, "relay.example", []string{"1.2.3.4:6081"}, nil)
+	r := NewRelayRegistrar(leaseClient, base, "r0", "relay.example", []string{"1.2.3.4:6081"}, nil)
 	r.now = func() time.Time { return now }
 
 	created, err := r.renewLease(ctx)
@@ -327,7 +312,7 @@ func TestRelayRegistrarOnRenew(t *testing.T) {
 			fail := &atomic.Bool{}
 			c := failingClient{Client: base, fail: fail}
 			calls := make(chan bool, 100)
-			r := NewRelayRegistrar(c, c, stubRelay{name: "r0"}, "relay.example", []string{"1.2.3.4:6081"}, nil,
+			r := NewRelayRegistrar(c, c, "r0", "relay.example", []string{"1.2.3.4:6081"}, nil,
 				WithRenewInterval(10*time.Millisecond),
 				WithOnRenew(func(restored bool) { calls <- restored }))
 			ctx, cancel := context.WithCancel(context.Background())

@@ -19,7 +19,7 @@ import (
 	"github.com/apoxy-dev/apoxy/pkg/tunnel/metrics"
 )
 
-// tunnelOf returns a Tunnel of relay with no connection behind it.
+// tunnelOf returns a Tunnel of relay with no attachment behind it.
 func tunnelOf(name, relay string) *vpcv1alpha1.Tunnel {
 	return &vpcv1alpha1.Tunnel{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{LabelRelay: relay}}}
 }
@@ -42,11 +42,11 @@ func TestTunnelPublisherResync(t *testing.T) {
 	notAllowed := apierrors.NewMethodNotSupported(vpcv1alpha1.Resource("tunnels"), "deletecollection")
 	cases := []struct {
 		name string
-		// existing are the Tunnels before the connects.
+		// existing are the Tunnels before the attachments.
 		existing []client.Object
-		// connect are the live connections.
-		connect []string
-		// lost are the Tunnels of live connections that the apiserver loses.
+		// attach are the live attachments.
+		attach []string
+		// lost are the Tunnels of live attachments that the apiserver loses.
 		lost         []string
 		bulkFails    bool
 		want         []string
@@ -72,15 +72,15 @@ func TestTunnelPublisherResync(t *testing.T) {
 		{
 			name:       "stale Tunnels go and live ones stay",
 			existing:   []client.Object{tunnelOf("old-1", "relay-0"), tunnelOf("other", "relay-1")},
-			connect:    []string{"conn-a", "conn-b"},
-			want:       []string{"conn-a", "conn-b", "other"},
+			attach:     []string{"att-a", "att-b"},
+			want:       []string{"att-a", "att-b", "other"},
 			wantSingle: true,
 		},
 		{
-			name:    "lost Tunnels of live connections are created again",
-			connect: []string{"conn-a", "conn-b"},
-			lost:    []string{"conn-b"},
-			want:    []string{"conn-a", "conn-b"},
+			name:   "lost Tunnels of live attachments are created again",
+			attach: []string{"att-a", "att-b"},
+			lost:   []string{"att-b"},
+			want:   []string{"att-a", "att-b"},
 		},
 	}
 	for _, tc := range cases {
@@ -106,8 +106,8 @@ func TestTunnelPublisherResync(t *testing.T) {
 				}).
 				Build()
 			p, _ := newPublisherWithClient(t, c)
-			for _, id := range tc.connect {
-				require.NoError(t, p.OnConnect(ctx, "agent-"+id, "agent-"+id, &fakeConn{id: id, network: "corp"}))
+			for _, id := range tc.attach {
+				attach(t, p, id, "agent-"+id)
 			}
 			settle(t, p)
 			for _, id := range tc.lost {
@@ -151,28 +151,28 @@ func TestTunnelPublisherResyncRetriesNow(t *testing.T) {
 		}).
 		Build()
 	p, _ := newPublisherWithClient(t, c)
-	require.NoError(t, p.OnConnect(ctx, "agent-a", "agent-a", &fakeConn{id: "conn-a", network: "corp"}))
+	attach(t, p, "att-a", "agent-a")
 	// After two failures, the next retry is 2 s later.
 	require.Eventually(t, func() bool {
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		st := p.tunnels["conn-a"]
+		st := p.tunnels["att-a"]
 		return failed.Load() >= 2 && st != nil && !st.busy && !st.retryAt.IsZero()
 	}, 3*time.Second, 5*time.Millisecond)
 
 	down.Store(false)
 	require.NoError(t, p.Resync(ctx))
-	require.Eventually(t, func() bool { return tunnelExists(t, c, "conn-a") }, time.Second, 5*time.Millisecond,
+	require.Eventually(t, func() bool { return tunnelExists(t, c, "att-a") }, time.Second, 5*time.Millisecond,
 		"the Tunnel waited for its retry delay after the sync")
 }
 
-// TestTunnelPublisherResyncHoldsCreates: a Tunnel of a connect during the bulk
-// delete is created only after the delete.
+// TestTunnelPublisherResyncHoldsCreates: a Tunnel of an attachment made during
+// the bulk delete is created only after the delete.
 func TestTunnelPublisherResyncHoldsCreates(t *testing.T) {
 	ctx := context.Background()
 	bulkStarted := make(chan struct{})
 	release := make(chan struct{})
-	var created atomic.Bool
+	var created, bulkDone atomic.Bool
 	c := fake.NewClientBuilder().
 		WithScheme(publisherScheme(t)).
 		WithStatusSubresource(&vpcv1alpha1.Tunnel{}).
@@ -183,8 +183,11 @@ func TestTunnelPublisherResyncHoldsCreates(t *testing.T) {
 				return c.Create(ctx, obj, opts...)
 			},
 			DeleteAllOf: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteAllOfOption) error {
-				close(bulkStarted)
-				<-release
+				// Only the first bulk delete blocks. ReleaseAll at cleanup makes a second one.
+				if bulkDone.CompareAndSwap(false, true) {
+					close(bulkStarted)
+					<-release
+				}
 				return c.DeleteAllOf(ctx, obj, opts...)
 			},
 		}).
@@ -194,14 +197,14 @@ func TestTunnelPublisherResyncHoldsCreates(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- p.Resync(ctx) }()
 	<-bulkStarted
-	require.NoError(t, p.OnConnect(ctx, "agent-a", "agent-a", &fakeConn{id: "conn-a", network: "corp"}))
+	attach(t, p, "att-a", "agent-a")
 	retryNow(p)
 	require.Never(t, created.Load, 200*time.Millisecond, 10*time.Millisecond, "a Tunnel was created during the bulk delete")
 
 	close(release)
 	require.NoError(t, <-done)
 	settle(t, p)
-	require.Equal(t, []string{"conn-a"}, tunnelNames(t, c))
+	require.Equal(t, []string{"att-a"}, tunnelNames(t, c))
 }
 
 // TestTunnelPublisherReleaseAllBulkDelete: one request for all Tunnels at
@@ -237,14 +240,15 @@ func TestTunnelPublisherReleaseAllBulkDelete(t *testing.T) {
 				}).
 				Build()
 			p, _ := newPublisherWithClient(t, c)
-			for _, id := range []string{"conn-a", "conn-b"} {
-				require.NoError(t, p.OnConnect(ctx, "agent", "agent", &fakeConn{id: id, network: "corp"}))
+			ids := []string{"att-a", "att-b"}
+			for _, id := range ids {
+				attach(t, p, id, "agent")
 			}
 			settle(t, p)
 			p.stopWorker()
 			<-p.workerDone
-			for _, id := range []string{"conn-a", "conn-b"} {
-				require.NoError(t, p.OnDisconnect(ctx, "agent", id))
+			for _, id := range ids {
+				p.ReleaseAddress(id)
 			}
 
 			releaseCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -253,8 +257,9 @@ func TestTunnelPublisherReleaseAllBulkDelete(t *testing.T) {
 			require.Equal(t, []string{"other"}, tunnelNames(t, c))
 			require.Equal(t, tc.wantSingle, single.Load())
 			p.mu.Lock()
-			require.Empty(t, p.tunnels, "a Tunnel state was left after the delete")
+			tunnelsLeft := len(p.tunnels)
 			p.mu.Unlock()
+			require.Zero(t, tunnelsLeft, "a Tunnel state was left after the delete")
 		})
 	}
 }
@@ -262,7 +267,6 @@ func TestTunnelPublisherReleaseAllBulkDelete(t *testing.T) {
 // TestTunnelPublisherReportsWriteBacklog covers the backlog metrics during and
 // after an outage.
 func TestTunnelPublisherReportsWriteBacklog(t *testing.T) {
-	ctx := context.Background()
 	var down atomic.Bool
 	down.Store(true)
 	c := fake.NewClientBuilder().
@@ -279,8 +283,8 @@ func TestTunnelPublisherReportsWriteBacklog(t *testing.T) {
 		Build()
 	baseline := testutil.ToFloat64(metrics.TunnelCreatesPending)
 	p, _ := newPublisherWithClient(t, c)
-	for _, id := range []string{"conn-a", "conn-b"} {
-		require.NoError(t, p.OnConnect(ctx, "agent", "agent", &fakeConn{id: id, network: "corp"}))
+	for _, id := range []string{"att-a", "att-b"} {
+		attach(t, p, id, "agent")
 	}
 	require.Eventually(t, func() bool {
 		return testutil.ToFloat64(metrics.TunnelCreatesPending) == baseline+2 &&
@@ -293,8 +297,12 @@ func TestTunnelPublisherReportsWriteBacklog(t *testing.T) {
 	require.Eventually(t, func() bool { return testutil.ToFloat64(metrics.TunnelCreatesPending) == baseline },
 		3*time.Second, 10*time.Millisecond, "the backlog was not cleared")
 	p.mu.Lock()
+	var pending []string
 	for id, st := range p.tunnels {
-		require.True(t, st.pendingSince.IsZero(), "Tunnel %s still has a pending write time", id)
+		if !st.pendingSince.IsZero() {
+			pending = append(pending, id)
+		}
 	}
 	p.mu.Unlock()
+	require.Empty(t, pending, "Tunnels still have a pending write time")
 }

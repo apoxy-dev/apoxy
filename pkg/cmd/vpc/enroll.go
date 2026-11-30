@@ -17,7 +17,7 @@ type enrollOptions struct {
 	out  string
 }
 
-// EnrollCmd returns the enroll command. It is in the alpha command tree.
+// EnrollCmd returns the enroll command.
 func EnrollCmd() *cobra.Command {
 	var o enrollOptions
 	cmd := &cobra.Command{
@@ -26,7 +26,7 @@ func EnrollCmd() *cobra.Command {
 		Long: `Get a certificate for a VPC network and write it to an identity file. The
 default network is "default".
 
-Give the file to each host and run "apoxy alpha vpc connect --identity <file>"
+Give the file to each host and run "apoxy vpc connect --identity FILE"
 there. Many hosts can connect with one identity file, and they need no API
 key. The certificate is valid for 24 hours. Run this command again before that
 time and replace the file on each host.

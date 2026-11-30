@@ -2,12 +2,8 @@ package router
 
 import (
 	"net/netip"
-	"slices"
 
-	"github.com/apoxy-dev/apoxy/pkg/tunnel/api"
-	"github.com/apoxy-dev/apoxy/pkg/tunnel/batchpc"
 	"github.com/apoxy-dev/apoxy/pkg/tunnel/connection"
-	"github.com/apoxy-dev/icx"
 	"github.com/dpeckett/network"
 )
 
@@ -21,23 +17,16 @@ type routerOptions struct {
 	pcapPath              string
 	extIfaceName          string
 	tunIfaceName          string
-	tunNetnsName          string
-	tunMTU                int
 	socksListenAddr       string
 	cksumRecalc           bool
 	preserveDefaultGwDsts []netip.Prefix
-	sourcePortHashing     bool
-	pc                    batchpc.BatchPacketConn
-	egressGateway         bool
 	packetObserver        connection.PacketObserver
-	overlayDeniedPorts    []uint16
 }
 
 func defaultOptions() *routerOptions {
 	return &routerOptions{
 		extIfaceName:    "eth0",
 		tunIfaceName:    "tun0",
-		tunMTU:          icx.MTU(api.TunnelPathMTU),
 		socksListenAddr: "localhost:1080",
 		cksumRecalc:     false,
 	}
@@ -87,25 +76,6 @@ func WithTunnelInterface(name string) Option {
 	}
 }
 
-// WithTunnelNetns places the TUN device inside the named network namespace
-// (per the /var/run/netns convention). The namespace is created and
-// bind-mounted if it does not exist. The underlay socket is unaffected — it
-// stays in the namespace it was created in — so only overlay traffic entering
-// the TUN is scoped to the namespace. Only valid for the TUN router; Linux
-// only; requires CAP_SYS_ADMIN in addition to the TUN router's NET_ADMIN.
-func WithTunnelNetns(name string) Option {
-	return func(o *routerOptions) {
-		o.tunNetnsName = name
-	}
-}
-
-// WithTunnelMTU sets the tunnel interface MTU.
-func WithTunnelMTU(mtu int) Option {
-	return func(o *routerOptions) {
-		o.tunMTU = mtu
-	}
-}
-
 // WithSocksListenAddr sets the SOCKS listen address for the netstack router.
 // Only valid for netstack routers.
 func WithSocksListenAddr(addr string) Option {
@@ -130,41 +100,9 @@ func WithPreserveDefaultGwDsts(dsts []netip.Prefix) Option {
 	}
 }
 
-// WithSourcePortHashing enables or disables source port hashing for routing decisions.
-// Only valid for ICX routers.
-func WithSourcePortHashing(enable bool) Option {
-	return func(o *routerOptions) {
-		o.sourcePortHashing = enable
-	}
-}
-
-// WithPacketConn sets a custom BatchPacketConn for the ICX netstack router.
-// Only valid for ICX netstack router.
-func WithPacketConn(pc batchpc.BatchPacketConn) Option {
-	return func(o *routerOptions) {
-		o.pc = pc
-	}
-}
-
-// WithEgressGateway enables or disables internet egress for the router.
-func WithEgressGateway(enable bool) Option {
-	return func(o *routerOptions) {
-		o.egressGateway = enable
-	}
-}
-
 // WithPacketObserver sets a packet observer for traffic monitoring.
 func WithPacketObserver(obs connection.PacketObserver) Option {
 	return func(o *routerOptions) {
 		o.packetObserver = obs
-	}
-}
-
-// WithOverlayDeniedPorts prevents TCP traffic that enters through the overlay
-// from reaching the listed local ports. Underlay and loopback traffic remain
-// unaffected.
-func WithOverlayDeniedPorts(ports []uint16) Option {
-	return func(o *routerOptions) {
-		o.overlayDeniedPorts = slices.Clone(ports)
 	}
 }

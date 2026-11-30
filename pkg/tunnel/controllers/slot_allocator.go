@@ -23,11 +23,11 @@ const (
 // errAllocatorClosed is returned by Allocate after ReleaseAll.
 var errAllocatorClosed = errors.New("slot allocator is closed")
 
-// slotAllocator sub-allocates connection addresses from per-network leased
+// slotAllocator sub-allocates attachment addresses from per-network leased
 // slots and hands back best-effort dual-stack (/96 + /32) allocations,
-// returning the owning ConnAllocator so a disconnect frees exactly what it
+// returning the owning ConnAllocator so a release frees exactly what it
 // took. It keeps at least one empty slot (a spare) leased in each network it
-// serves, so a connect takes addresses from a held slot and does not wait for
+// serves, so an attach takes addresses from a held slot and does not wait for
 // a lease. It owns no apiserver or relay state; the TunnelPublisher composes it.
 type slotAllocator struct {
 	leaser ipalloc.SlotLeaser
@@ -76,7 +76,7 @@ func (b *slotAllocator) EnsureSpare(netID tunnet.NetworkID) {
 	b.ensureSpareLocked(netID, b.network(netID))
 }
 
-// Allocate sub-allocates a connection's /96 and best-effort /32 from a held
+// Allocate sub-allocates an attachment's /96 and best-effort /32 from a held
 // slot, returning the owning allocator so Release can free exactly what was
 // taken. It waits for a lease only when no held slot has room, which the
 // spare prevents unless leases fail or a burst fills the spare first.
@@ -123,7 +123,7 @@ func (b *slotAllocator) network(netID tunnet.NetworkID) *netAllocs {
 	return na
 }
 
-// pick returns the allocator for a new connection: the first partly used slot
+// pick returns the allocator for a new attachment: the first partly used slot
 // with room, else an empty slot. Empty slots go last so the spare stays empty.
 func (na *netAllocs) pick() *ipalloc.ConnAllocator {
 	var empty *ipalloc.ConnAllocator
@@ -141,7 +141,7 @@ func (na *netAllocs) pick() *ipalloc.ConnAllocator {
 	return empty
 }
 
-// hasSpare reports whether the network holds a slot with no connections.
+// hasSpare reports whether the network holds a slot with no attachments.
 func (na *netAllocs) hasSpare() bool {
 	for _, a := range na.allocs {
 		if a.Empty() {
@@ -221,7 +221,7 @@ func (b *slotAllocator) retrySpare(netID tunnet.NetworkID, na *netAllocs) {
 	}
 }
 
-// Release returns a connection's addresses to their owning allocator. It is safe
+// Release returns an attachment's addresses to their owning allocator. It is safe
 // to call with a nil allocator (a connect that failed before allocating).
 func (b *slotAllocator) Release(alloc *ipalloc.ConnAllocator, v6, v4 netip.Prefix) {
 	if alloc != nil {
@@ -268,9 +268,9 @@ func (b *slotAllocator) ReleaseNetwork(ctx context.Context, netID tunnet.Network
 	}
 }
 
-// InvalidateSlot drops a lost slot's allocator so no new connections are
+// InvalidateSlot drops a lost slot's allocator so no new attachments are
 // assigned addresses from an identifier the leaser no longer holds.
-// The publisher closes connections that already hold addresses in the slot;
+// The publisher ends the attachments that already hold addresses in the slot;
 // their Release still goes directly to the owning ConnAllocator.
 func (b *slotAllocator) InvalidateSlot(s ipalloc.Slot) {
 	b.mu.Lock()

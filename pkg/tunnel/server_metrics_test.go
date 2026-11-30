@@ -7,7 +7,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/apoxy-dev/apoxy/pkg/tunnel/api"
 	"github.com/apoxy-dev/apoxy/pkg/tunnel/metrics"
 )
 
@@ -102,7 +101,7 @@ func TestTunnelServerMetricsPush(t *testing.T) {
 			if method == "" {
 				method = http.MethodPost
 			}
-			req := httptest.NewRequest(method, api.MetricsPushPath, strings.NewReader(tc.body))
+			req := httptest.NewRequest(method, "/metrics/push", strings.NewReader(tc.body))
 			resp := httptest.NewRecorder()
 
 			srv.handleMetricsPush(resp, req, connIDRef)

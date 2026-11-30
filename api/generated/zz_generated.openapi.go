@@ -12250,7 +12250,7 @@ func schema_apoxy_api_metrics_v1alpha1_TunnelMetrics(ref common.ReferenceCallbac
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "TunnelMetrics is the snapshot returned by tunnels/<name>/metrics. It has no nested table, so it takes no include token.\n\nA Tunnel is one agent connection to a relay, so the snapshot covers that connection alone: an agent that reconnects gets a new Tunnel, and its history starts over with it.",
+				Description: "TunnelMetrics is the snapshot returned by tunnels/<name>/metrics. It has no nested table, so it takes no include token.\n\nA Tunnel is one VPC attachment on a relay, so the snapshot covers that attachment alone: an agent that attaches again gets a new Tunnel, and its history starts over with it.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -12458,7 +12458,7 @@ func schema_apoxy_api_metrics_v1alpha1_VPCNetworkMetrics(ref common.ReferenceCal
 					},
 					"tunnels": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Tunnels is present only with include=tunnels. A tunnel is one agent connection, so a reconnect is a new tunnel with a history of its own.",
+							Description: "Tunnels is present only with include=tunnels. A tunnel is one VPC attachment, so a new attachment is a new tunnel with a history of its own.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -13041,7 +13041,7 @@ func schema_apoxy_api_vpc_v1alpha1_EgressGatewaySpec(ref common.ReferenceCallbac
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "EgressGatewaySpec configures per-network egress-gateway (exit-node) semantics: agents may advertise default routes and the relay SNATs strictly within this network's routing domain.\n\nNOTE: the current relay implementation is a relay-global boolean, so this field is not honored until per-network routing-domain semantics land in the relay router (APO-729).",
+				Description: "EgressGatewaySpec configures per-network egress-gateway (exit-node) semantics. The relays ignore it: they refuse a default route from an agent.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"enabled": {
@@ -13097,7 +13097,7 @@ func schema_apoxy_api_vpc_v1alpha1_Relay(ref common.ReferenceCallback) common.Op
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "Relay tracks one relay instance serving tunnel connections.",
+				Description: "Relay tracks one relay instance that serves VPC attachments.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -13272,7 +13272,7 @@ func schema_apoxy_api_vpc_v1alpha1_RelayStatus(ref common.ReferenceCallback) com
 				Properties: map[string]spec.Schema{
 					"ready": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Alive-and-accepting. Flipped by the lease watcher on expiry/renewal transitions (crash) and by the relay itself at drain start. The only liveness signal consumers see; count connections via Tunnels by relayRef.",
+							Description: "Alive-and-accepting. Flipped by the lease watcher on expiry/renewal transitions (crash) and by the relay itself at drain start. The only liveness signal consumers see; count attachments via Tunnels by relayRef.",
 							Type:        []string{"boolean"},
 							Format:      "",
 						},
@@ -13331,7 +13331,7 @@ func schema_apoxy_api_vpc_v1alpha1_Tunnel(ref common.ReferenceCallback) common.O
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "Tunnel tracks one live connection - the Endpoints analog to VPCService's Service. Created complete by the owning relay at connect, deleted at disconnect, never patched in steady state, and never user-authored. The name is the connection ID; metadata labels carry the agent-declared labels plus the relay-stamped identity labels (LabelNetwork, LabelTunnelName, LabelAgentInstance).",
+				Description: "Tunnel tracks one VPC attachment of a host - the Endpoints analog to VPCService's Service. The relay creates it complete when the host attaches and deletes it when the attachment ends. It is never patched in steady state and never user-authored. The name is the attachment ID; metadata labels carry the agent-declared labels plus the relay identity labels (LabelNetwork, LabelTunnelName).",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"kind": {
@@ -13356,14 +13356,14 @@ func schema_apoxy_api_vpc_v1alpha1_Tunnel(ref common.ReferenceCallback) common.O
 					},
 					"spec": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Spec is the specification of the connection.",
+							Description: "Spec is the specification of the attachment.",
 							Default:     map[string]interface{}{},
 							Ref:         ref("github.com/apoxy-dev/apoxy/api/vpc/v1alpha1.TunnelSpec"),
 						},
 					},
 					"status": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Status is the status of the connection.",
+							Description: "Status is the status of the attachment.",
 							Default:     map[string]interface{}{},
 							Ref:         ref("github.com/apoxy-dev/apoxy/api/vpc/v1alpha1.TunnelStatus"),
 						},
@@ -13451,19 +13451,19 @@ func schema_apoxy_api_vpc_v1alpha1_TunnelSpec(ref common.ReferenceCallback) comm
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "TunnelSpec carries the connection's immutable joins, stamped by the owning relay at create.",
+				Description: "TunnelSpec carries the immutable joins of the attachment, set by the owning relay at create.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"networkRef": {
 						SchemaProps: spec.SchemaProps{
-							Description: "The VPCNetwork the connection belongs to.",
+							Description: "The VPCNetwork of the attachment.",
 							Default:     map[string]interface{}{},
 							Ref:         ref("github.com/apoxy-dev/apoxy/api/vpc/v1alpha1.VPCNetworkRef"),
 						},
 					},
 					"relayRef": {
 						SchemaProps: spec.SchemaProps{
-							Description: "The relay terminating the connection.",
+							Description: "The relay that holds the attachment.",
 							Default:     map[string]interface{}{},
 							Ref:         ref("github.com/apoxy-dev/apoxy/api/vpc/v1alpha1.RelayRef"),
 						},
@@ -13485,7 +13485,7 @@ func schema_apoxy_api_vpc_v1alpha1_TunnelStatus(ref common.ReferenceCallback) co
 				Properties: map[string]spec.Schema{
 					"addresses": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Overlay addresses allocated to the connection by the owning relay from its leased blocks. Dual-stack: one IPv6 ULA prefix plus one IPv4 CGNAT address for egress through the connection (ingress never rides v4).",
+							Description: "Overlay addresses of the attachment. The owning relay gives one IPv6 ULA /96 from its leased blocks.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -13499,7 +13499,7 @@ func schema_apoxy_api_vpc_v1alpha1_TunnelStatus(ref common.ReferenceCallback) co
 					},
 					"advertisedRoutes": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Agent-declared prefixes reachable behind this connection, bounded by credential claims and rejected by the relay when out of bounds.",
+							Description: "IPv6 prefixes behind this attachment that the agent advertises and the relay accepts. The relay refuses a default route, an IPv4 prefix and a prefix that overlaps the VPC.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -13571,12 +13571,12 @@ func schema_apoxy_api_vpc_v1alpha1_VPCNetworkCredentials(ref common.ReferenceCal
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
 			SchemaProps: spec.SchemaProps{
-				Description: "VPCNetworkCredentials carries the network's connect credential.",
+				Description: "VPCNetworkCredentials carries the secret token of the network.",
 				Type:        []string{"object"},
 				Properties: map[string]spec.Schema{
 					"token": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Bearer token for authenticating with the network's relays.",
+							Description: "Secret token of the network. The relays do not accept it: a host connects with a certificate from apoxy vpc connect or apoxy vpc enroll.",
 							Type:        []string{"string"},
 							Format:      "",
 						},
@@ -13713,7 +13713,7 @@ func schema_apoxy_api_vpc_v1alpha1_VPCNetworkSpec(ref common.ReferenceCallback) 
 				Properties: map[string]spec.Schema{
 					"egressGateway": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Per-network egress-gateway (exit-node) semantics. Not honored until the relay router implements per-network routing domains (APO-729).",
+							Description: "Per-network egress-gateway (exit-node) semantics. The relays ignore it.",
 							Ref:         ref("github.com/apoxy-dev/apoxy/api/vpc/v1alpha1.EgressGatewaySpec"),
 						},
 					},
@@ -13746,7 +13746,7 @@ func schema_apoxy_api_vpc_v1alpha1_VPCNetworkStatus(ref common.ReferenceCallback
 				Properties: map[string]spec.Schema{
 					"credentials": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Credentials for authenticating with the network's relays.",
+							Description: "Credentials of the network.",
 							Ref:         ref("github.com/apoxy-dev/apoxy/api/vpc/v1alpha1.VPCNetworkCredentials"),
 						},
 					},
@@ -13893,14 +13893,14 @@ func schema_apoxy_api_vpc_v1alpha1_VPCServiceEndpoint(ref common.ReferenceCallba
 				Properties: map[string]spec.Schema{
 					"tunnelRef": {
 						SchemaProps: spec.SchemaProps{
-							Description: "The member Tunnel (one connection).",
+							Description: "The member Tunnel (one attachment).",
 							Default:     map[string]interface{}{},
 							Ref:         ref("github.com/apoxy-dev/apoxy/api/vpc/v1alpha1.TunnelRef"),
 						},
 					},
 					"addresses": {
 						SchemaProps: spec.SchemaProps{
-							Description: "The member's overlay addresses. Plural per member (dual-stack); only the IPv6 ULA is published to the shared DNS zone.",
+							Description: "The overlay addresses of the member: the IPv6 ULA /96 of its attachment, with the agent address as the host bits.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{

@@ -82,11 +82,11 @@ func (s *VPCServiceSpec) MembershipSelector() (labels.Selector, error) {
 
 // VPCServiceEndpoint is one live member of the service.
 type VPCServiceEndpoint struct {
-	// The member Tunnel (one connection).
+	// The member Tunnel (one attachment).
 	TunnelRef TunnelRef `json:"tunnelRef"`
 
-	// The member's overlay addresses. Plural per member (dual-stack); only
-	// the IPv6 ULA is published to the shared DNS zone.
+	// The overlay addresses of the member: the IPv6 ULA /96 of its
+	// attachment, with the agent address as the host bits.
 	// +optional
 	Addresses []string `json:"addresses,omitempty"`
 }
@@ -237,8 +237,8 @@ func (s *VPCService) DNSHostname() string {
 
 // MemberAddrs returns the service's member endpoint addresses from
 // status.endpoints. Members may be recorded as plain addresses or as prefixes
-// (overlay /96s). A prefix gives its address with the host bits: the base for
-// a connection, the agent address for an attachment. Entries that parse
+// (overlay /96s). A prefix gives its address with the host bits: the agent
+// address of the attachment. Entries that parse
 // as neither are returned in skipped so callers can log them with their own
 // context. This is the single parser for every DNS plane publishing
 // VPCService members (backplane/Envoy, workerd resident push) — family

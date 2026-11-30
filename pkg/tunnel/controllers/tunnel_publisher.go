@@ -31,29 +31,20 @@ const (
 	syncRetryCap     = 30 * time.Second
 	syncTimeout      = 10 * time.Second
 	// syncParallelism is the maximum number of Tunnel writes in flight for one
-	// publisher, so a slow write does not delay the writes of other connections.
+	// publisher, so a slow write does not delay the writes of other attachments.
 	syncParallelism = 16
 )
 
-// vniAllocator is the part of *vni.VNIAllocator that the publisher uses.
-type vniAllocator interface {
-	Allocate() (uint, error)
-	Release(vni uint)
-}
-
-// TunnelPublisher assigns each connection its addresses and VNI, and each
-// attachment its address, with no apiserver call. A worker writes and deletes
-// the Tunnel objects later.
+// TunnelPublisher assigns each attachment its address with no apiserver call.
+// A worker writes and deletes the Tunnel objects later.
 type TunnelPublisher struct {
 	client    client.Client
 	relayName string
-	relay     Relay
 	slots     *slotAllocator
-	vnis      vniAllocator
 
 	mu       sync.Mutex
 	networks map[string]tunnet.NetworkID // VPCNetwork name -> NetworkID
-	tunnels  map[string]*tunnelState     // Tunnel name (connection or attachment ID) -> state
+	tunnels  map[string]*tunnelState     // Tunnel name (attachment ID) -> state
 	stopped  bool                        // ReleaseAll ran.
 
 	// holdCreates stops Tunnel creates while a bulk delete of this relay's Tunnels
@@ -79,34 +70,29 @@ type TunnelInfo struct {
 	Routes    []netip.Prefix
 }
 
-// connAlloc records what one connection or attachment was assigned. An
-// attachment has only a /96.
+// connAlloc records the /96 that one attachment was assigned.
 type connAlloc struct {
 	alloc *ipalloc.ConnAllocator
 	v6    netip.Prefix
-	v4    netip.Prefix
-	vni   uint
 	slot  ipalloc.Slot
 
-	// lost is set only for an attachment. It runs before the publisher takes
-	// the /96 away.
+	// lost runs before the publisher takes the /96 away.
 	lost func()
 
-	// tunnel is the object to publish. It is nil for a connection that failed
-	// setup, and for an attachment before PublishAddress.
+	// tunnel is the object to publish. It is nil before PublishAddress.
 	tunnel    *vpcv1alpha1.Tunnel
 	published bool
 }
 
-// staleAlloc records a Tunnel of this relay that no connection here owns. It
+// staleAlloc records a Tunnel of this relay that no attachment here owns. It
 // holds no addresses.
 func staleAlloc() *connAlloc { return &connAlloc{} }
 
 // tunnelState tracks one Tunnel name. An allocation is freed only when it is
 // neither live nor written.
 type tunnelState struct {
-	live    *connAlloc // the connection that now uses this ID
-	written *connAlloc // the connection whose Tunnel can exist in the apiserver
+	live    *connAlloc // the attachment that now uses this ID
+	written *connAlloc // the attachment whose Tunnel can exist in the apiserver
 
 	busy     bool
 	attempts int
@@ -123,26 +109,24 @@ func (st *tunnelState) markPending(now time.Time) {
 	}
 }
 
-// needsDelete reports whether a Tunnel of a closed connection can still exist.
+// needsDelete reports whether a Tunnel of an ended attachment can still exist.
 func (st *tunnelState) needsDelete() bool {
 	return st.written != nil && st.written != st.live
 }
 
-// needsCreate reports whether the live connection has no confirmed Tunnel.
+// needsCreate reports whether the live attachment has no confirmed Tunnel.
 func (st *tunnelState) needsCreate() bool {
 	return st.live != nil && st.live.tunnel != nil && !st.live.published
 }
 
-// NewTunnelPublisher creates a TunnelPublisher and wires it to the relay's
-// connect/disconnect callbacks.
-func NewTunnelPublisher(c client.Client, relay Relay, leaser ipalloc.SlotLeaser, vnis vniAllocator) *TunnelPublisher {
+// NewTunnelPublisher creates a TunnelPublisher that writes the Tunnels of the
+// relay relayName.
+func NewTunnelPublisher(c client.Client, relayName string, leaser ipalloc.SlotLeaser) *TunnelPublisher {
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &TunnelPublisher{
 		client:     c,
-		relayName:  relay.Name(),
-		relay:      relay,
+		relayName:  relayName,
 		slots:      newSlotAllocator(leaser),
-		vnis:       vnis,
 		networks:   make(map[string]tunnet.NetworkID),
 		tunnels:    make(map[string]*tunnelState),
 		wake:       make(chan struct{}, 1),
@@ -150,8 +134,6 @@ func NewTunnelPublisher(c client.Client, relay Relay, leaser ipalloc.SlotLeaser,
 		stopWorker: cancel,
 		workerDone: make(chan struct{}),
 	}
-	relay.SetOnConnect(p.OnConnect)
-	relay.SetOnDisconnect(p.OnDisconnect)
 	go p.run(ctx)
 	return p
 }
@@ -171,24 +153,19 @@ func (p *TunnelPublisher) RemoveNetwork(ctx context.Context, name string) {
 	id, ok := p.networks[name]
 	delete(p.networks, name)
 	var attachments map[string]*connAlloc
-	var connIDs []string
 	if ok {
-		attachments, connIDs = p.liveUsers(func(rec *connAlloc) bool { return rec.slot.Network == id })
+		attachments = p.liveAttachments(func(rec *connAlloc) bool { return rec.slot.Network == id })
 	}
 	p.mu.Unlock()
 	if ok {
 		p.endAttachments(attachments)
-		for _, id := range connIDs {
-			p.relay.DisconnectConnection(id)
-		}
 		p.slots.ReleaseNetwork(ctx, id)
 	}
 }
 
-// AssignAddress takes a /96 from the held slots for attachment id, which is
-// not a connection. PublishAddress writes its Tunnel, and ReleaseAddress ends
-// it. onLost runs before the publisher takes the /96 away: when the slot or
-// the network is lost, or at ReleaseAll.
+// AssignAddress takes a /96 from the held slots for attachment id. PublishAddress
+// writes its Tunnel, and ReleaseAddress ends it. onLost runs before the publisher
+// takes the /96 away: when the slot or the network is lost, or at ReleaseAll.
 func (p *TunnelPublisher) AssignAddress(ctx context.Context, id string, network tunnet.NetworkID, onLost func()) (netip.Prefix, error) {
 	p.mu.Lock()
 	_, known := p.networkName(network)
@@ -227,7 +204,7 @@ func (p *TunnelPublisher) AssignAddress(ctx context.Context, id string, network 
 func (p *TunnelPublisher) PublishAddress(id string, info TunnelInfo) {
 	p.mu.Lock()
 	st := p.tunnels[id]
-	if st == nil || st.live == nil || st.live.lost == nil || st.live.tunnel != nil {
+	if st == nil || st.live == nil || st.live.tunnel != nil {
 		p.mu.Unlock()
 		return
 	}
@@ -260,34 +237,28 @@ func (p *TunnelPublisher) networkName(id tunnet.NetworkID) (string, bool) {
 	return "", false
 }
 
-// InvalidateSlot drops a slot the leaser lost so no new connections allocate
-// from it. Wired to the leaser's slot-lost notification where one exists.
+// InvalidateSlot drops a slot the leaser lost so no new attachments allocate
+// from it, and ends the attachments that use it. Wired to the leaser's
+// slot-lost notification where one exists.
 func (p *TunnelPublisher) InvalidateSlot(s ipalloc.Slot) {
 	p.mu.Lock()
 	p.slots.InvalidateSlot(s)
-	attachments, connIDs := p.liveUsers(func(rec *connAlloc) bool { return sameSlotGeneration(rec.slot, s) })
+	attachments := p.liveAttachments(func(rec *connAlloc) bool { return sameSlotGeneration(rec.slot, s) })
 	p.mu.Unlock()
 	p.endAttachments(attachments)
 	metrics.TunnelSlotLosses.Inc()
-	for _, id := range connIDs {
-		p.relay.DisconnectConnection(id)
-	}
 }
 
-// liveUsers returns the live attachments and the IDs of the live connections
-// that match. The caller holds p.mu.
-func (p *TunnelPublisher) liveUsers(match func(*connAlloc) bool) (attachments map[string]*connAlloc, connIDs []string) {
-	attachments = make(map[string]*connAlloc)
+// liveAttachments returns the live attachments that match. The caller holds
+// p.mu.
+func (p *TunnelPublisher) liveAttachments(match func(*connAlloc) bool) map[string]*connAlloc {
+	attachments := make(map[string]*connAlloc)
 	for id, st := range p.tunnels {
-		switch {
-		case st.live == nil || !match(st.live):
-		case st.live.lost != nil:
+		if st.live != nil && match(st.live) {
 			attachments[id] = st.live
-		default:
-			connIDs = append(connIDs, id)
 		}
 	}
-	return attachments, connIDs
+	return attachments
 }
 
 // endAttachments calls onLost of each attachment, then ends it.
@@ -296,119 +267,6 @@ func (p *TunnelPublisher) endAttachments(attachments map[string]*connAlloc) {
 		rec.lost()
 		p.end(id, rec)
 	}
-}
-
-// OnConnect gives the connection its addresses and VNI. It makes no apiserver
-// call.
-func (p *TunnelPublisher) OnConnect(ctx context.Context, tunnelName, agentName string, conn Connection) error {
-	id := conn.ID()
-	networkName := conn.Network()
-
-	p.mu.Lock()
-	if st := p.tunnels[id]; st != nil && st.live != nil {
-		p.mu.Unlock()
-		return fmt.Errorf("connection ID %q is already active", id)
-	}
-	netID, ok := p.networks[networkName]
-	p.mu.Unlock()
-	if !ok {
-		return fmt.Errorf("network %q is not provisioned yet", networkName)
-	}
-
-	v6, v4, alloc, err := p.slots.Allocate(ctx, netID)
-	if err != nil {
-		return fmt.Errorf("failed to allocate connection addresses: %w", err)
-	}
-	slot := alloc.Slot()
-	if !p.slots.Contains(alloc) {
-		p.slots.Release(alloc, v6, v4)
-		return fmt.Errorf("overlay slot %s generation %d is no longer held", ipalloc.SlotLabelValue(slot), slot.Generation)
-	}
-
-	vniID, err := p.vnis.Allocate()
-	if err != nil {
-		p.slots.Release(alloc, v6, v4)
-		return fmt.Errorf("failed to allocate VNI: %w", err)
-	}
-	rec := &connAlloc{alloc: alloc, v6: v6, v4: v4, vni: vniID, slot: slot}
-
-	// Program the router with the primary (IPv6 /96) address, then install the
-	// VNI (which derives its allowed routes from the overlay address).
-	if err := conn.SetOverlayAddress(v6.String()); err != nil {
-		p.release(rec)
-		return fmt.Errorf("failed to set overlay address: %w", err)
-	}
-	// The router now holds state for v6, so only the relay teardown frees the
-	// allocation. A direct release can give the /96 to another connect (EEXIST).
-	if err := conn.SetVNI(ctx, vniID); err != nil {
-		p.setLive(id, rec)
-		return fmt.Errorf("failed to set VNI: %w", err)
-	}
-
-	addresses := []string{v6.String()}
-	if v4.IsValid() {
-		addresses = append(addresses, v4.String())
-	}
-	if err := conn.SetAddresses(addresses); err != nil {
-		// The /32 is optional: drop it and use v6 only.
-		if !v4.IsValid() {
-			p.setLive(id, rec)
-			return fmt.Errorf("failed to set overlay addresses: %w", err)
-		}
-		slog.Warn("Failed to program the IPv4 overlay address, continuing without v4",
-			slog.String("connID", id),
-			slog.String("v4", v4.String()),
-			slog.Any("error", err))
-		p.slots.Release(alloc, netip.Prefix{}, v4)
-		rec.v4 = netip.Prefix{}
-		addresses = addresses[:1]
-		if err := conn.SetAddresses(addresses); err != nil {
-			p.setLive(id, rec)
-			return fmt.Errorf("failed to set overlay addresses: %w", err)
-		}
-	}
-
-	tunnel := p.newTunnel(id, networkName, slot, TunnelInfo{
-		Name:      agentName,
-		Labels:    conn.Labels(),
-		Addresses: addresses,
-		Routes:    conn.AdvertisedRoutes(),
-	})
-	if inst := conn.AgentInstance(); inst != "" {
-		tunnel.Labels[vpcv1alpha1.LabelAgentInstance] = labelValue(inst)
-	}
-	p.mu.Lock()
-	slotHeld := p.slots.Contains(alloc)
-	currentNetID, networkExists := p.networks[networkName]
-	current := slotHeld && networkExists && currentNetID == netID
-	st := p.state(id)
-	if current {
-		rec.tunnel = tunnel
-		st.markPending(time.Now())
-	}
-	st.live = rec
-	p.mu.Unlock()
-	if !slotHeld {
-		return fmt.Errorf("overlay slot %s generation %d was lost during connection setup", ipalloc.SlotLabelValue(slot), slot.Generation)
-	}
-	if !current {
-		return fmt.Errorf("network %q was removed during connection setup", networkName)
-	}
-	p.wakeWorker()
-
-	slog.Info("Accepted tunnel connection",
-		slog.String("connID", id),
-		slog.String("network", networkName),
-		slog.String("agent", agentName),
-		slog.String("v6", v6.String()))
-	return nil
-}
-
-// OnDisconnect ends the connection's use of its ID. A written allocation is
-// freed after the worker confirms the Tunnel delete.
-func (p *TunnelPublisher) OnDisconnect(_ context.Context, _, id string) error {
-	p.end(id, nil)
-	return nil
 }
 
 // end stops the live use of id and starts the delete of its Tunnel. With only
@@ -451,22 +309,13 @@ func (p *TunnelPublisher) state(id string) *tunnelState {
 	return st
 }
 
-// setLive records the allocation of a connection that failed setup, so its
-// disconnect releases it.
-func (p *TunnelPublisher) setLive(id string, rec *connAlloc) {
-	p.mu.Lock()
-	p.state(id).live = rec
-	p.mu.Unlock()
-}
-
-// release returns a connection's addresses and VNI to their pools. The
-// caller holds mu, or owns rec alone.
+// release returns an attachment's /96 to its pool. The caller holds mu, or
+// owns rec alone.
 func (p *TunnelPublisher) release(rec *connAlloc) {
 	if rec.alloc == nil {
 		return // A stale Tunnel holds nothing.
 	}
-	p.slots.Release(rec.alloc, rec.v6, rec.v4)
-	p.vnis.Release(rec.vni)
+	p.slots.Release(rec.alloc, rec.v6, netip.Prefix{})
 }
 
 // newTunnel builds the Tunnel object with addresses and routes in status. It
@@ -489,7 +338,7 @@ func (p *TunnelPublisher) newTunnel(id, networkName string, slot ipalloc.Slot, i
 }
 
 // createTunnel creates want and then writes its status. A Tunnel of an older
-// connection is deleted, and the next attempt creates want.
+// attachment is deleted, and the next attempt creates want.
 func (p *TunnelPublisher) createTunnel(ctx context.Context, want *vpcv1alpha1.Tunnel) error {
 	t := want.DeepCopy()
 	if err := p.client.Create(ctx, t); err != nil {
@@ -499,20 +348,20 @@ func (p *TunnelPublisher) createTunnel(ctx context.Context, want *vpcv1alpha1.Tu
 		if err := p.client.Get(ctx, client.ObjectKeyFromObject(want), t); err != nil {
 			return err
 		}
-		if !sameConnection(t, want) {
+		if !sameAttachment(t, want) {
 			if err := p.client.Delete(ctx, t); client.IgnoreNotFound(err) != nil {
 				return err
 			}
-			return fmt.Errorf("tunnel %s of an older connection was still present", want.Name)
+			return fmt.Errorf("tunnel %s of an older attachment was still present", want.Name)
 		}
 	}
 	t.Status = *want.Status.DeepCopy()
 	return p.client.Status().Update(ctx, t)
 }
 
-// sameConnection reports whether two Tunnels describe one connection: the
+// sameAttachment reports whether two Tunnels describe one attachment: the
 // same relay, slot and slot generation.
-func sameConnection(a, b *vpcv1alpha1.Tunnel) bool {
+func sameAttachment(a, b *vpcv1alpha1.Tunnel) bool {
 	for _, k := range []string{LabelRelay, ipalloc.LabelSlot, ipalloc.LabelSlotGeneration} {
 		if a.Labels[k] != b.Labels[k] {
 			return false
@@ -555,8 +404,8 @@ func labelValue(v string) string {
 // its finalizers have not run yet.
 var errDeletePending = errors.New("tunnel deletion is still pending")
 
-// deleteTunnel deletes the connection's Tunnel object, tolerating a concurrent
-// delete (orphan GC or drain may race the disconnect).
+// deleteTunnel deletes the attachment's Tunnel object, tolerating a concurrent
+// delete (orphan GC or drain may race the release).
 func (p *TunnelPublisher) deleteTunnel(ctx context.Context, id string) error {
 	t := &vpcv1alpha1.Tunnel{ObjectMeta: metav1.ObjectMeta{Name: id}}
 	if err := p.client.Delete(ctx, t); err != nil {
@@ -569,8 +418,8 @@ func (p *TunnelPublisher) deleteTunnel(ctx context.Context, id string) error {
 	return errDeletePending
 }
 
-// syncTunnel makes one apiserver attempt for a Tunnel: delete for a closed
-// connection, else create when create is true.
+// syncTunnel makes one apiserver attempt for a Tunnel: delete for an ended
+// attachment, else create when create is true.
 func (p *TunnelPublisher) syncTunnel(ctx context.Context, id string, create bool) error {
 	p.mu.Lock()
 	st := p.tunnels[id]
@@ -630,7 +479,7 @@ func (p *TunnelPublisher) syncTunnel(ctx context.Context, id string, create bool
 			st.pendingSince = time.Time{}
 		}
 		p.mu.Unlock()
-		slog.Debug("Published Tunnel", slog.String("connID", id))
+		slog.Debug("Published Tunnel", slog.String("tunnel", id))
 		return nil
 	}
 	st.written = nil
@@ -643,7 +492,7 @@ func (p *TunnelPublisher) syncTunnel(ctx context.Context, id string, create bool
 	p.mu.Unlock()
 
 	metrics.TunnelCleanupPending.Dec()
-	// A new connection with this ID can publish now.
+	// A new attachment with this ID can publish now.
 	p.wakeWorker()
 	return nil
 }
@@ -748,10 +597,10 @@ func (p *TunnelPublisher) syncDue(ctx context.Context, create bool, syncs *sync.
 			switch err := p.syncTunnel(opCtx, id, create); {
 			case err == nil || ctx.Err() != nil:
 			case errors.Is(err, errDeletePending):
-				slog.Debug("Tunnel delete waits for finalizers; retrying", slog.String("connID", id))
+				slog.Debug("Tunnel delete waits for finalizers; retrying", slog.String("tunnel", id))
 			default:
 				slog.Warn("Failed to write Tunnel; retrying",
-					slog.String("connID", id), slog.Any("error", err))
+					slog.String("tunnel", id), slog.Any("error", err))
 			}
 		}()
 	}
@@ -762,11 +611,11 @@ func sameSlotGeneration(a, b ipalloc.Slot) bool {
 }
 
 // ReleaseAll ends all attachments, stops the worker, returns all slots, then
-// deletes the pending Tunnels. Callers must disconnect every connection first.
+// deletes the pending Tunnels.
 func (p *TunnelPublisher) ReleaseAll(ctx context.Context) error {
 	p.mu.Lock()
 	p.stopped = true
-	attachments, _ := p.liveUsers(func(*connAlloc) bool { return true })
+	attachments := p.liveAttachments(func(*connAlloc) bool { return true })
 	p.mu.Unlock()
 	p.endAttachments(attachments)
 	p.stopOnce.Do(p.stopWorker)
@@ -824,7 +673,7 @@ func (p *TunnelPublisher) deleteAllTunnels(ctx context.Context) error {
 	return p.client.DeleteAllOf(ctx, &vpcv1alpha1.Tunnel{}, client.MatchingLabels{LabelRelay: p.relayName})
 }
 
-// Resync deletes this relay's Tunnels that no connection uses and creates the
+// Resync deletes this relay's Tunnels that no attachment uses and creates the
 // missing ones. Call it at boot and when the apiserver is back.
 func (p *TunnelPublisher) Resync(ctx context.Context) error {
 	p.resyncMu.Lock()
@@ -834,7 +683,7 @@ func (p *TunnelPublisher) Resync(ctx context.Context) error {
 	p.holdCreates = idle
 	p.mu.Unlock()
 	if idle {
-		// No connection here has a Tunnel, so all of this relay's Tunnels go.
+		// No attachment here has a Tunnel, so all of this relay's Tunnels go.
 		err := p.deleteAllTunnels(ctx)
 		p.mu.Lock()
 		p.holdCreates = false

@@ -52,7 +52,7 @@ Get started at https://apoxy.dev and log in with 'apoxy auth'.
 * [apoxy tunnel](#apoxy-tunnel)	 - Manage tunnels
 * [apoxy upgrade](#apoxy-upgrade)	 - Upgrade Apoxy CLI to the latest version
 * [apoxy version](#apoxy-version)	 - The version of this CLI
-* [apoxy vpc](#apoxy-vpc)	 - Manage VPC networking objects
+* [apoxy vpc](#apoxy-vpc)	 - Connect hosts to VPC networks and manage VPC networking objects
 
 
 
@@ -85,8 +85,6 @@ apoxy alpha [flags]
 
 * [apoxy](#apoxy)	 - Open-source edge platform built on Envoy, Kubernetes APIs, and QUIC tunneling.
 * [apoxy alpha domains](#apoxy-alpha-domains)	 - Manage domain record objects
-* [apoxy alpha tunnel](#apoxy-alpha-tunnel)	 - Manage tunnels
-* [apoxy alpha vpc](#apoxy-alpha-vpc)	 - Connect hosts to VPC networks
 
 
 
@@ -306,172 +304,6 @@ apoxy alpha domains list [flags]
 ### SEE ALSO
 
 * [apoxy alpha domains](#apoxy-alpha-domains)	 - Manage domain record objects
-
-
-
-## apoxy alpha tunnel
-
-Manage tunnels
-
-### Synopsis
-
-Manage icx tunnels and connect to the remote Apoxy Edge fabric.
-
-### Options
-
-```
-  -h, --help   help for tunnel
-```
-
-### Options inherited from parent commands
-
-```
-      --alsologtostderr   Log to standard error as well as files.
-      --config string     Config file (default is $HOME/.apoxy/config.yaml).
-      --local             Run in local mode.
-      --pprof             Enable pprof HTTP server on :6060.
-      --project string    The project ID to use.
-  -v, --verbose           Enable verbose output.
-```
-
-### SEE ALSO
-
-* [apoxy alpha](#apoxy-alpha)	 - Alpha features that are still under development
-* [apoxy alpha tunnel run](#apoxy-alpha-tunnel-run)	 - Run a tunnel
-
-
-
-## apoxy alpha tunnel run
-
-Run a tunnel
-
-### Synopsis
-
-Create a secure tunnel to the remote Apoxy Edge fabric.
-
-```
-apoxy alpha tunnel run [flags]
-```
-
-### Options
-
-```
-      --admin-addr string      Listen address for underlay-only /livez, /readyz, and /metrics endpoints. Empty disables.
-  -h, --help                   help for run
-      --insecure-skip-verify   Skip TLS certificate verification for relay connections.
-      --label stringToString   Agent-declared label (key=value) for VPCService selection; repeatable. Bounded by the credential's allowed label sets. (default [])
-      --min-conns int          Minimum number of relays to maintain connections to (randomly selected from the discovered relay set). (default 1)
-  -n, --name string            Tunnel name (default: a random Docker-style name).
-      --no-tui                 Disable the interactive connection display.
-  -p, --pcap string            Path to an optional packet capture file to write.
-  -r, --relay-addr string      Seed relay address (host:port), required if not using kubernetes-based discovery.
-      --route stringArray      CIDR reachable behind this agent, advertised to the relay; repeatable. Bounded by the credential's allowed routes.
-      --socks-addr string      Listen address for SOCKS proxy. (default "localhost:1080")
-  -k, --token string           The token to use for authenticating with the tunnel relays, required if not using kubernetes-based discovery.
-      --tun                    Use a kernel TUN device for the overlay datapath instead of the in-process netstack + SOCKS proxy. Any process in the same network namespace can then reach overlay destinations by plain kernel route. Linux only; requires NET_ADMIN and /dev/net/tun.
-      --tun-ifname string      Name of the TUN interface created in --tun mode. (default "apoxy0")
-      --vpc string             The VPC network to connect to. (default "default")
-```
-
-### Options inherited from parent commands
-
-```
-      --alsologtostderr   Log to standard error as well as files.
-      --config string     Config file (default is $HOME/.apoxy/config.yaml).
-      --local             Run in local mode.
-      --pprof             Enable pprof HTTP server on :6060.
-      --project string    The project ID to use.
-  -v, --verbose           Enable verbose output.
-```
-
-### SEE ALSO
-
-* [apoxy alpha tunnel](#apoxy-alpha-tunnel)	 - Manage tunnels
-
-
-
-## apoxy alpha vpc
-
-Connect hosts to VPC networks
-
-### Options
-
-```
-  -h, --help   help for vpc
-```
-
-### Options inherited from parent commands
-
-```
-      --alsologtostderr   Log to standard error as well as files.
-      --config string     Config file (default is $HOME/.apoxy/config.yaml).
-      --local             Run in local mode.
-      --pprof             Enable pprof HTTP server on :6060.
-      --project string    The project ID to use.
-  -v, --verbose           Enable verbose output.
-```
-
-### SEE ALSO
-
-* [apoxy alpha](#apoxy-alpha)	 - Alpha features that are still under development
-* [apoxy alpha vpc connect](#apoxy-alpha-vpc-connect)	 - Connect this host to a VPC network
-
-
-
-## apoxy alpha vpc connect
-
-Connect this host to a VPC network
-
-### Synopsis
-
-Connect this host to a VPC network. The default network is "default".
-
-The tun driver makes a kernel TUN device, so all processes on the host can
-reach the VPC. The netstack driver needs no privileges. It gives a SOCKS5
-proxy, and it forwards connections from the VPC to localhost.
-
-Data to the relay starts on QUIC, moves to PSP when the PSP probe to the relay
-passes, and stays on QUIC when the probe fails.
-
-With --identity, the host connects with the certificate of an identity file
-from "apoxy alpha vpc enroll". It makes no API call and needs no API key. The
-file names the network, so the command takes no VPC argument. When the file
-gets a new certificate, the host uses it with no restart.
-
-```
-apoxy alpha vpc connect [VPC] [flags]
-```
-
-### Options
-
-```
-      --admin-addr string      Unix socket path of a local HTTP API that adds and removes attachments. Only this user and root can use it. Empty disables the API.
-      --driver string          Data path: auto, netstack or tun. Auto uses tun when the process has NET_ADMIN, else netstack. (default "auto")
-  -h, --help                   help for connect
-      --identity string        Path of an identity file from "apoxy alpha vpc enroll". The host connects with its certificate and makes no API call. Many hosts can use one file, each with its own --name.
-      --label stringToString   Attachment label (key=value) for VPCService selection. Repeatable. (default [])
-      --mtu int                Device MTU, 1280 to 1412. 0 uses the VPC MTU when the path to the relay carries it, else 1280.
-      --name string            Attachment name, a DNS label (default: the host name).
-      --relays int             Relay connections to keep, 1 to 3, each on its own relay. Each connection has its own VPC address. (default 2)
-      --route stringArray      CIDR behind this host. Repeatable. The VPC is IPv6 only: the host advertises each IPv6 CIDR into the VPC and does not send an IPv4 CIDR. On a netstack host an IPv4 CIDR names the IPv4 addresses that the host dials for a packet to its VPC /96 with the IPv4 address in the last 32 bits.
-      --socks-addr string      SOCKS5 listen address of the netstack driver. Empty disables the proxy. (default "localhost:1080")
-      --tun-ifname string      Name of the TUN device of the tun driver. (default "apoxy0")
-```
-
-### Options inherited from parent commands
-
-```
-      --alsologtostderr   Log to standard error as well as files.
-      --config string     Config file (default is $HOME/.apoxy/config.yaml).
-      --local             Run in local mode.
-      --pprof             Enable pprof HTTP server on :6060.
-      --project string    The project ID to use.
-  -v, --verbose           Enable verbose output.
-```
-
-### SEE ALSO
-
-* [apoxy alpha vpc](#apoxy-alpha-vpc)	 - Connect hosts to VPC networks
 
 
 
@@ -3804,11 +3636,11 @@ apoxy version [flags]
 
 ## apoxy vpc
 
-Manage VPC networking objects
+Connect hosts to VPC networks and manage VPC networking objects
 
 ### Synopsis
 
-Manage vpc.apoxy.dev objects: networks, services, relays, and tunnels.
+Connect hosts to VPC networks, and manage vpc.apoxy.dev objects: networks, services, relays, and tunnels.
 
 ### Options
 
@@ -3830,12 +3662,72 @@ Manage vpc.apoxy.dev objects: networks, services, relays, and tunnels.
 ### SEE ALSO
 
 * [apoxy](#apoxy)	 - Open-source edge platform built on Envoy, Kubernetes APIs, and QUIC tunneling.
+* [apoxy vpc connect](#apoxy-vpc-connect)	 - Connect this host to a VPC network
 * [apoxy vpc egressgateway](#apoxy-vpc-egressgateway)	 - Manage EgressGateway objects
 * [apoxy vpc egressroute](#apoxy-vpc-egressroute)	 - Manage EgressRoute objects
+* [apoxy vpc enroll](#apoxy-vpc-enroll)	 - Write an identity file for the hosts of a VPC network
 * [apoxy vpc network](#apoxy-vpc-network)	 - Manage VPC networks
 * [apoxy vpc relay](#apoxy-vpc-relay)	 - Inspect relays
 * [apoxy vpc service](#apoxy-vpc-service)	 - Manage VPC services
+* [apoxy vpc status](#apoxy-vpc-status)	 - Show the direct paths of a connected host
 * [apoxy vpc tunnel](#apoxy-vpc-tunnel)	 - Inspect tunnels
+
+
+
+## apoxy vpc connect
+
+Connect this host to a VPC network
+
+### Synopsis
+
+Connect this host to a VPC network. The default network is "default".
+
+The tun driver makes a kernel TUN device, so all processes on the host can
+reach the VPC. The netstack driver needs no privileges. It gives a SOCKS5
+proxy, and it forwards connections from the VPC to localhost.
+
+Data to the relay starts on QUIC, moves to PSP when the PSP probe to the relay
+passes, and stays on QUIC when the probe fails.
+
+With --identity, the host connects with the certificate of an identity file
+from "apoxy vpc enroll". It makes no API call and needs no API key. The
+file names the network, so the command takes no VPC argument. When the file
+gets a new certificate, the host uses it with no restart.
+
+```
+apoxy vpc connect [VPC] [flags]
+```
+
+### Options
+
+```
+      --admin-addr string      Unix socket path of a local HTTP API that adds and removes attachments and gives the status for "apoxy vpc status". Only this user and root can use it. Empty disables the API.
+      --driver string          Data path: auto, netstack or tun. Auto uses tun when the process has NET_ADMIN, else netstack. (default "auto")
+  -h, --help                   help for connect
+      --identity string        Path of an identity file from "apoxy vpc enroll". The host connects with its certificate and makes no API call. Many hosts can use one file, each with its own --name.
+      --label stringToString   Attachment label (key=value) for VPCService selection. Repeatable. (default [])
+      --mtu int                Device MTU, 1280 to 1412. 0 uses the VPC MTU when the path to the relay carries it, else 1280.
+      --name string            Attachment name, a DNS label (default: the host name).
+      --relays int             Relay connections to keep, 1 to 3, each on its own relay. Each connection has its own VPC address. (default 2)
+      --route stringArray      CIDR behind this host. Repeatable. The VPC is IPv6 only: the host advertises each IPv6 CIDR into the VPC and does not send an IPv4 CIDR. On a netstack host an IPv4 CIDR names the IPv4 addresses that the host dials for a packet to its VPC /96 with the IPv4 address in the last 32 bits.
+      --socks-addr string      SOCKS5 listen address of the netstack driver. Empty disables the proxy. (default "localhost:1080")
+      --tun-ifname string      Name of the TUN device of the tun driver. (default "apoxy0")
+```
+
+### Options inherited from parent commands
+
+```
+      --alsologtostderr   Log to standard error as well as files.
+      --config string     Config file (default is $HOME/.apoxy/config.yaml).
+      --local             Run in local mode.
+      --pprof             Enable pprof HTTP server on :6060.
+      --project string    The project ID to use.
+  -v, --verbose           Enable verbose output.
+```
+
+### SEE ALSO
+
+* [apoxy vpc](#apoxy-vpc)	 - Connect hosts to VPC networks and manage VPC networking objects
 
 
 
@@ -3872,7 +3764,7 @@ apoxy vpc egressgateway [flags]
 
 ### SEE ALSO
 
-* [apoxy vpc](#apoxy-vpc)	 - Manage VPC networking objects
+* [apoxy vpc](#apoxy-vpc)	 - Connect hosts to VPC networks and manage VPC networking objects
 * [apoxy vpc egressgateway apply](#apoxy-vpc-egressgateway-apply)	 - Apply egressgateway configuration using server-side apply
 * [apoxy vpc egressgateway create](#apoxy-vpc-egressgateway-create)	 - Create egressgateway objects
 * [apoxy vpc egressgateway delete](#apoxy-vpc-egressgateway-delete)	 - Delete egressgateway objects
@@ -4089,7 +3981,7 @@ apoxy vpc egressroute [flags]
 
 ### SEE ALSO
 
-* [apoxy vpc](#apoxy-vpc)	 - Manage VPC networking objects
+* [apoxy vpc](#apoxy-vpc)	 - Connect hosts to VPC networks and manage VPC networking objects
 * [apoxy vpc egressroute apply](#apoxy-vpc-egressroute-apply)	 - Apply egressroute configuration using server-side apply
 * [apoxy vpc egressroute create](#apoxy-vpc-egressroute-create)	 - Create egressroute objects
 * [apoxy vpc egressroute delete](#apoxy-vpc-egressroute-delete)	 - Delete egressroute objects
@@ -4273,6 +4165,51 @@ apoxy vpc egressroute list [flags]
 
 
 
+## apoxy vpc enroll
+
+Write an identity file for the hosts of a VPC network
+
+### Synopsis
+
+Get a certificate for a VPC network and write it to an identity file. The
+default network is "default".
+
+Give the file to each host and run "apoxy vpc connect --identity FILE"
+there. Many hosts can connect with one identity file, and they need no API
+key. The certificate is valid for 24 hours. Run this command again before that
+time and replace the file on each host.
+
+The identity file has a private key. Keep it secret.
+
+```
+apoxy vpc enroll [VPC] [flags]
+```
+
+### Options
+
+```
+  -h, --help          help for enroll
+      --name string   Identity name, a DNS label. All hosts that use the file have this name in their certificate.
+      --out string    Path of the identity file. The command replaces a file that is there.
+```
+
+### Options inherited from parent commands
+
+```
+      --alsologtostderr   Log to standard error as well as files.
+      --config string     Config file (default is $HOME/.apoxy/config.yaml).
+      --local             Run in local mode.
+      --pprof             Enable pprof HTTP server on :6060.
+      --project string    The project ID to use.
+  -v, --verbose           Enable verbose output.
+```
+
+### SEE ALSO
+
+* [apoxy vpc](#apoxy-vpc)	 - Connect hosts to VPC networks and manage VPC networking objects
+
+
+
 ## apoxy vpc network
 
 Manage VPC networks
@@ -4306,7 +4243,7 @@ apoxy vpc network [flags]
 
 ### SEE ALSO
 
-* [apoxy vpc](#apoxy-vpc)	 - Manage VPC networking objects
+* [apoxy vpc](#apoxy-vpc)	 - Connect hosts to VPC networks and manage VPC networking objects
 * [apoxy vpc network apply](#apoxy-vpc-network-apply)	 - Apply vpcnetwork configuration using server-side apply
 * [apoxy vpc network create](#apoxy-vpc-network-create)	 - Create vpcnetwork objects
 * [apoxy vpc network delete](#apoxy-vpc-network-delete)	 - Delete vpcnetwork objects
@@ -4523,7 +4460,7 @@ apoxy vpc relay [flags]
 
 ### SEE ALSO
 
-* [apoxy vpc](#apoxy-vpc)	 - Manage VPC networking objects
+* [apoxy vpc](#apoxy-vpc)	 - Connect hosts to VPC networks and manage VPC networking objects
 * [apoxy vpc relay get](#apoxy-vpc-relay-get)	 - Get relay objects
 * [apoxy vpc relay list](#apoxy-vpc-relay-list)	 - List relay objects
 
@@ -4628,7 +4565,7 @@ apoxy vpc service [flags]
 
 ### SEE ALSO
 
-* [apoxy vpc](#apoxy-vpc)	 - Manage VPC networking objects
+* [apoxy vpc](#apoxy-vpc)	 - Connect hosts to VPC networks and manage VPC networking objects
 * [apoxy vpc service apply](#apoxy-vpc-service-apply)	 - Apply vpcservice configuration using server-side apply
 * [apoxy vpc service create](#apoxy-vpc-service-create)	 - Create vpcservice objects
 * [apoxy vpc service delete](#apoxy-vpc-service-delete)	 - Delete vpcservice objects
@@ -4812,13 +4749,55 @@ apoxy vpc service list [flags]
 
 
 
+## apoxy vpc status
+
+Show the direct paths of a connected host
+
+### Synopsis
+
+Show the direct paths of a connected host to its peer hosts. The command
+reads the admin API of "apoxy vpc connect": give it the --admin-addr of
+that command.
+
+STATE is opening, probing, direct or relay. On direct, the data to the
+PREFIXES goes to ADDRESS with no relay. REASON tells why a peer has no direct
+path.
+
+```
+apoxy vpc status [flags]
+```
+
+### Options
+
+```
+      --admin-addr string   Unix socket path of the admin API of the connect command.
+  -h, --help                help for status
+```
+
+### Options inherited from parent commands
+
+```
+      --alsologtostderr   Log to standard error as well as files.
+      --config string     Config file (default is $HOME/.apoxy/config.yaml).
+      --local             Run in local mode.
+      --pprof             Enable pprof HTTP server on :6060.
+      --project string    The project ID to use.
+  -v, --verbose           Enable verbose output.
+```
+
+### SEE ALSO
+
+* [apoxy vpc](#apoxy-vpc)	 - Connect hosts to VPC networks and manage VPC networking objects
+
+
+
 ## apoxy vpc tunnel
 
 Inspect tunnels
 
 ### Synopsis
 
-Tunnel objects represent live agent connections and are read-only from the CLI.
+Tunnel objects represent live VPC attachments and are read-only from the CLI.
 
 ```
 apoxy vpc tunnel [flags]
@@ -4845,7 +4824,7 @@ apoxy vpc tunnel [flags]
 
 ### SEE ALSO
 
-* [apoxy vpc](#apoxy-vpc)	 - Manage VPC networking objects
+* [apoxy vpc](#apoxy-vpc)	 - Connect hosts to VPC networks and manage VPC networking objects
 * [apoxy vpc tunnel get](#apoxy-vpc-tunnel-get)	 - Get tunnel objects
 * [apoxy vpc tunnel list](#apoxy-vpc-tunnel-list)	 - List tunnel objects
 

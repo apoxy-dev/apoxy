@@ -16,14 +16,14 @@ import (
 	"github.com/apoxy-dev/apoxy/pkg/vpc/agent"
 )
 
-// StatusCmd returns the status command. It is in the alpha command tree.
+// StatusCmd returns the status command.
 func StatusCmd() *cobra.Command {
 	var adminAddr string
 	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "Show the direct paths of a connected host",
 		Long: `Show the direct paths of a connected host to its peer hosts. The command
-reads the admin API of "apoxy alpha vpc connect": give it the --admin-addr of
+reads the admin API of "apoxy vpc connect": give it the --admin-addr of
 that command.
 
 STATE is opening, probing, direct or relay. On direct, the data to the

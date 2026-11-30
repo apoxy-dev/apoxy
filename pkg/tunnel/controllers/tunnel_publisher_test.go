@@ -20,59 +20,10 @@ import (
 	vpcv1alpha1 "github.com/apoxy-dev/apoxy/api/vpc/v1alpha1"
 	"github.com/apoxy-dev/apoxy/pkg/tunnel/ipalloc"
 	tunnet "github.com/apoxy-dev/apoxy/pkg/tunnel/net"
-	"github.com/apoxy-dev/apoxy/pkg/tunnel/vni"
 )
 
-// fakeConn is a controllers.Connection stub that records what the publisher
-// assigns without touching a real router or icx handler.
-type fakeConn struct {
-	id            string
-	network       string
-	labels        map[string]string
-	routes        []netip.Prefix
-	agentInstance string
-
-	// setAddrsErr, when set, decides each SetAddresses call, so a test can
-	// reject one address family the way a failed route add does.
-	setAddrsErr func([]string) error
-	// onSetOverlay, when set, runs inside SetOverlayAddress.
-	onSetOverlay func()
-
-	overlay   string
-	vniID     *uint
-	addresses []string
-	setAddrs  [][]string
-	closed    bool
-}
-
-func (c *fakeConn) ID() string   { return c.id }
-func (c *fakeConn) Close() error { c.closed = true; return nil }
-func (c *fakeConn) SetOverlayAddress(a string) error {
-	if c.onSetOverlay != nil {
-		c.onSetOverlay()
-	}
-	c.overlay = a
-	return nil
-}
-func (c *fakeConn) SetVNI(_ context.Context, v uint) error { c.vniID = &v; return nil }
-func (c *fakeConn) Stats() (ConnectionStats, bool)         { return ConnectionStats{}, false }
-func (c *fakeConn) Network() string                        { return c.network }
-func (c *fakeConn) Scope() string                          { return "" }
-func (c *fakeConn) Labels() map[string]string              { return c.labels }
-func (c *fakeConn) AdvertisedRoutes() []netip.Prefix       { return c.routes }
-func (c *fakeConn) AgentInstance() string                  { return c.agentInstance }
-func (c *fakeConn) Addresses() []string                    { return c.addresses }
-
-func (c *fakeConn) SetAddresses(a []string) error {
-	c.setAddrs = append(c.setAddrs, a)
-	if c.setAddrsErr != nil {
-		if err := c.setAddrsErr(a); err != nil {
-			return err
-		}
-	}
-	c.addresses = a
-	return nil
-}
+// testNetwork is the NetworkID of the network "corp" that newPublisher resolves.
+var testNetwork = tunnet.NetworkID{0x00, 0x00, 0x01}
 
 func publisherScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
@@ -97,15 +48,24 @@ func newPublisher(t *testing.T) (*TunnelPublisher, client.Client, tunnet.Network
 // resolves one network ("corp").
 func newPublisherWithClient(t *testing.T, c client.Client) (*TunnelPublisher, tunnet.NetworkID) {
 	t.Helper()
-	p := NewTunnelPublisher(c, stubRelay{name: "relay-0"}, ipalloc.NewLocalSlotLeaser(), vni.NewVNIAllocator())
+	p := NewTunnelPublisher(c, "relay-0", ipalloc.NewLocalSlotLeaser())
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		p.ReleaseAll(ctx)
 	})
-	netID := tunnet.NetworkID{0x00, 0x00, 0x01}
-	p.SetNetworkID("corp", netID)
-	return p, netID
+	p.SetNetworkID("corp", testNetwork)
+	return p, testNetwork
+}
+
+// attach gives attachment id a /96 in "corp" and queues its Tunnel with the
+// agent name name. It returns the /96.
+func attach(t *testing.T, p *TunnelPublisher, id, name string) netip.Prefix {
+	t.Helper()
+	v6, err := p.AssignAddress(context.Background(), id, testNetwork, nil)
+	require.NoError(t, err)
+	p.PublishAddress(id, TunnelInfo{Name: name, Addresses: []string{v6.String()}})
+	return v6
 }
 
 // settle waits until the publisher has no Tunnel work left.
@@ -144,216 +104,46 @@ func tunnelExists(t *testing.T, c client.Client, name string) bool {
 	return true
 }
 
-func TestTunnelPublisherOnConnectCreatesTunnel(t *testing.T) {
+// TestTunnelPublisherSlotLossEndsExactGeneration: a lost slot ends only the
+// attachments of that slot generation, and gives no more addresses.
+func TestTunnelPublisherSlotLossEndsExactGeneration(t *testing.T) {
 	ctx := context.Background()
-	p, c, _ := newPublisher(t)
+	p, _, netID := newPublisher(t)
 
-	conn := &fakeConn{
-		id:      "conn-a",
-		network: "corp",
-		labels: map[string]string{
-			"app":                       "payments",
-			LabelRelay:                  "forged-relay",
-			ipalloc.LabelSlot:           "ffffff-ffff",
-			ipalloc.LabelSlotGeneration: "999",
-		},
-		routes:        []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16")},
-		agentInstance: "uuid-1",
-	}
-	require.NoError(t, p.OnConnect(ctx, "agent-a", "agent-a", conn))
-
-	// The connection was assigned a VNI + primary overlay + dual-stack set.
-	require.NotNil(t, conn.vniID)
-	require.NotEmpty(t, conn.overlay)
-	require.NotEmpty(t, conn.addresses)
-	require.Equal(t, conn.overlay, conn.addresses[0], "primary address is the programmed overlay")
-
-	settle(t, p)
-	var got vpcv1alpha1.Tunnel
-	require.NoError(t, c.Get(ctx, client.ObjectKey{Name: "conn-a"}, &got))
-	require.Equal(t, "corp", got.Spec.NetworkRef.Name)
-	require.Equal(t, "relay-0", got.Spec.RelayRef.Name)
-	require.Equal(t, conn.addresses, got.Status.Addresses)
-	require.Equal(t, []string{"10.20.0.0/16"}, got.Status.AdvertisedRoutes)
-
-	// The relay adds identity labels next to the agent label.
-	require.Equal(t, "payments", got.Labels["app"])
-	require.Equal(t, "corp", got.Labels[vpcv1alpha1.LabelNetwork])
-	require.Equal(t, "agent-a", got.Labels[vpcv1alpha1.LabelTunnelName])
-	require.Equal(t, "relay-0", got.Labels[LabelRelay])
-	require.Equal(t, "000001-0100", got.Labels[ipalloc.LabelSlot])
-	require.Equal(t, "1", got.Labels[ipalloc.LabelSlotGeneration])
-	require.Equal(t, "uuid-1", got.Labels[vpcv1alpha1.LabelAgentInstance])
-}
-
-type slotLossRelay struct {
-	stubRelay
-	disconnected []string
-}
-
-func (r *slotLossRelay) DisconnectConnection(id string) {
-	r.disconnected = append(r.disconnected, id)
-}
-
-func TestTunnelPublisherSlotLossDisconnectsExactGeneration(t *testing.T) {
-	ctx := context.Background()
-	c := fake.NewClientBuilder().
-		WithScheme(publisherScheme(t)).
-		WithStatusSubresource(&vpcv1alpha1.Tunnel{}).
-		Build()
-	relay := &slotLossRelay{stubRelay: stubRelay{name: "relay-0"}}
-	p := NewTunnelPublisher(c, relay, ipalloc.NewLocalSlotLeaser(), vni.NewVNIAllocator())
-	t.Cleanup(func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		p.ReleaseAll(stopCtx)
-	})
-	p.SetNetworkID("corp", tunnet.NetworkID{0, 0, 1})
-
-	first := &fakeConn{id: "conn-slot-a", network: "corp"}
-	require.NoError(t, p.OnConnect(ctx, "agent-a", "agent-a", first))
+	lost, otherLost := 0, 0
+	first, err := p.AssignAddress(ctx, "att-slot-a", netID, func() { lost++ })
+	require.NoError(t, err)
 	p.mu.Lock()
-	lost := p.tunnels[first.ID()].live.slot
-	newGeneration := lost
+	lostSlot := p.tunnels["att-slot-a"].live.slot
+	newGeneration := lostSlot
 	newGeneration.Generation++
-	p.tunnels["conn-slot-new-generation"] = &tunnelState{live: &connAlloc{slot: newGeneration}}
+	p.tunnels["att-slot-new-generation"] = &tunnelState{live: &connAlloc{slot: newGeneration, lost: func() { otherLost++ }}}
 	p.mu.Unlock()
-	p.InvalidateSlot(lost)
-	require.Equal(t, []string{first.ID()}, relay.disconnected)
+	p.InvalidateSlot(lostSlot)
+	require.Equal(t, 1, lost, "the attachment of the lost slot did not end")
+	require.Zero(t, otherLost, "an attachment of another slot generation ended")
+	// Read the state under the lock and assert after it: a failed assert with
+	// the lock held stops the cleanup, which also takes the lock.
+	p.mu.Lock()
+	lostTunnel := p.tunnels["att-slot-a"]
+	newTunnel := p.tunnels["att-slot-new-generation"]
+	newLive := newTunnel != nil && newTunnel.live != nil
+	p.mu.Unlock()
+	require.Nil(t, lostTunnel, "the attachment of the lost slot is still live")
+	require.True(t, newLive, "the attachment of the new slot generation is not live")
 
-	second := &fakeConn{id: "conn-slot-b", network: "corp"}
-	require.NoError(t, p.OnConnect(ctx, "agent-b", "agent-b", second))
-	firstSlot, _, ok := ipalloc.SlotOf(netip.MustParsePrefix(first.overlay))
+	second, err := p.AssignAddress(ctx, "att-slot-b", netID, nil)
+	require.NoError(t, err)
+	firstSlot, _, ok := ipalloc.SlotOf(first)
 	require.True(t, ok)
-	secondSlot, _, ok := ipalloc.SlotOf(netip.MustParsePrefix(second.overlay))
+	secondSlot, _, ok := ipalloc.SlotOf(second)
 	require.True(t, ok)
 	require.NotEqual(t, firstSlot.ID, secondSlot.ID, "lost slot accepted a new allocation")
 }
 
-func TestTunnelPublisherRejectsConnectionThatLosesSlotDuringSetup(t *testing.T) {
-	ctx := context.Background()
-	c := fake.NewClientBuilder().
-		WithScheme(publisherScheme(t)).
-		WithStatusSubresource(&vpcv1alpha1.Tunnel{}).
-		Build()
-	relay := &slotLossRelay{stubRelay: stubRelay{name: "relay-0"}}
-	p := NewTunnelPublisher(c, relay, ipalloc.NewLocalSlotLeaser(), vni.NewVNIAllocator())
-	t.Cleanup(func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		p.ReleaseAll(stopCtx)
-	})
-	netID := tunnet.NetworkID{0, 0, 1}
-	p.SetNetworkID("corp", netID)
-
-	var lostSlot ipalloc.Slot
-	conn := &fakeConn{id: "conn-in-flight", network: "corp"}
-	conn.onSetOverlay = func() {
-		// The slot is lost after allocation and before the connection is recorded.
-		p.slots.mu.Lock()
-		for _, a := range p.slots.nets[netID].allocs {
-			if !a.Empty() {
-				lostSlot = a.Slot()
-			}
-		}
-		p.slots.mu.Unlock()
-		p.InvalidateSlot(lostSlot)
-	}
-	err := p.OnConnect(ctx, "agent-in-flight", "agent-in-flight", conn)
-	require.ErrorContains(t, err, "was lost during connection setup")
-	require.Empty(t, relay.disconnected, "in-flight connection was not yet available for a direct disconnect")
-
-	// The relay tears down a connection when OnConnect returns an error. Mirror
-	// that callback: the allocation goes back and no Tunnel is ever written.
-	require.NoError(t, p.OnDisconnect(ctx, "agent-in-flight", conn.ID()))
-	settle(t, p)
-	require.False(t, tunnelExists(t, c, conn.ID()), "Tunnel from the lost slot was written")
-	p.mu.Lock()
-	require.Empty(t, p.tunnels, "state of the failed connection remained")
-	p.mu.Unlock()
-}
-
-// TestTunnelPublisherOnConnectV4Failure: a connection that cannot get a /32
-// comes up v6-only instead of being refused.
-func TestTunnelPublisherOnConnectV4Failure(t *testing.T) {
-	ctx := context.Background()
-
-	cases := []struct {
-		name       string
-		failOn     func([]string) error
-		wantErr    bool
-		wantV4     bool
-		wantTunnel bool
-	}{
-		{
-			name: "v4 route rejected degrades to v6-only",
-			failOn: func(a []string) error {
-				if len(a) > 1 {
-					return fmt.Errorf("router.AddRoute(%s) failed: file exists", a[1])
-				}
-				return nil
-			},
-			wantV4:     false,
-			wantTunnel: true,
-		},
-		{
-			name:       "a failure that outlives the /32 still refuses the connect",
-			failOn:     func([]string) error { return fmt.Errorf("virtual network gone") },
-			wantErr:    true,
-			wantTunnel: false,
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			p, c, _ := newPublisher(t)
-			conn := &fakeConn{id: "conn-v4", network: "corp", setAddrsErr: tc.failOn}
-
-			err := p.OnConnect(ctx, "agent-v4", "agent-v4", conn)
-			if tc.wantErr {
-				require.Error(t, err)
-			} else {
-				require.NoError(t, err)
-				require.NotEmpty(t, conn.addresses)
-				require.Equal(t, conn.overlay, conn.addresses[0])
-				require.Len(t, conn.addresses, 1, "the connection kept only its /96")
-				require.Len(t, conn.setAddrs, 2, "the /32 was attempted, then dropped")
-			}
-
-			settle(t, p)
-			require.Equal(t, tc.wantTunnel, tunnelExists(t, c, "conn-v4"), "Tunnel presence")
-
-			// Either way the /32 went back: the next connection is handed one.
-			next := &fakeConn{id: "conn-next", network: "corp"}
-			require.NoError(t, p.OnConnect(ctx, "agent-next", "agent-next", next))
-			require.Len(t, next.addresses, 2, "the dropped /32 was returned to the slot")
-		})
-	}
-}
-
-func TestTunnelPublisherOnDisconnectDeletesAndReleases(t *testing.T) {
-	ctx := context.Background()
-	p, c, _ := newPublisher(t)
-
-	conn := &fakeConn{id: "conn-b", network: "corp"}
-	require.NoError(t, p.OnConnect(ctx, "agent-b", "agent-b", conn))
-	firstOverlay := conn.overlay
-	settle(t, p)
-	require.True(t, tunnelExists(t, c, "conn-b"))
-
-	require.NoError(t, p.OnDisconnect(ctx, "agent-b", "conn-b"))
-	settle(t, p)
-	require.False(t, tunnelExists(t, c, "conn-b"), "Tunnel deleted on disconnect")
-
-	// The released /96 is the lowest free slot, so the next connect reuses it.
-	conn2 := &fakeConn{id: "conn-c", network: "corp"}
-	require.NoError(t, p.OnConnect(ctx, "agent-c", "agent-c", conn2))
-	require.Equal(t, firstOverlay, conn2.overlay, "freed /96 is reused")
-}
-
-// TestTunnelPublisherReconnectDoesNotWaitForCleanup: a reconnect with the same
-// ID gets new addresses at once; its Tunnel waits for the old delete.
-func TestTunnelPublisherReconnectDoesNotWaitForCleanup(t *testing.T) {
+// TestTunnelPublisherReattachDoesNotWaitForCleanup: an attachment with the ID
+// of an ended one gets a new /96 at once; its Tunnel waits for the old delete.
+func TestTunnelPublisherReattachDoesNotWaitForCleanup(t *testing.T) {
 	ctx := context.Background()
 	deleteStarted := make(chan struct{})
 	allowDelete := make(chan struct{})
@@ -374,30 +164,28 @@ func TestTunnelPublisherReconnectDoesNotWaitForCleanup(t *testing.T) {
 		Build()
 	p, _ := newPublisherWithClient(t, c)
 
-	oldConn := &fakeConn{id: "conn-reused", network: "corp"}
-	require.NoError(t, p.OnConnect(ctx, "agent-old", "agent-old", oldConn))
+	const id = "att-reused"
+	oldV6 := attach(t, p, id, "agent-old")
 	settle(t, p)
-	require.NoError(t, p.OnDisconnect(ctx, "agent-old", oldConn.ID()))
+	p.ReleaseAddress(id)
 	<-deleteStarted
 
-	newConn := &fakeConn{id: oldConn.ID(), network: "corp"}
-	require.NoError(t, p.OnConnect(ctx, "agent-new", "agent-new", newConn))
-	require.NotEqual(t, oldConn.overlay, newConn.overlay, "quarantined /96 was reused before the old Tunnel was deleted")
+	newV6 := attach(t, p, id, "agent-new")
+	require.NotEqual(t, oldV6, newV6, "quarantined /96 was reused before the old Tunnel was deleted")
 
 	var tunnel vpcv1alpha1.Tunnel
-	require.NoError(t, c.Get(ctx, client.ObjectKey{Name: newConn.ID()}, &tunnel))
+	require.NoError(t, c.Get(ctx, client.ObjectKey{Name: id}, &tunnel))
 	require.Equal(t, "agent-old", tunnel.Labels[vpcv1alpha1.LabelTunnelName], "new Tunnel written before the old one was deleted")
 
 	close(allowDelete)
 	settle(t, p)
-	require.NoError(t, c.Get(ctx, client.ObjectKey{Name: newConn.ID()}, &tunnel))
+	require.NoError(t, c.Get(ctx, client.ObjectKey{Name: id}, &tunnel))
 	require.Equal(t, "agent-new", tunnel.Labels[vpcv1alpha1.LabelTunnelName])
-	require.Equal(t, []string{newConn.overlay, newConn.addresses[1]}, tunnel.Status.Addresses)
+	require.Equal(t, []string{newV6.String()}, tunnel.Status.Addresses)
 
 	// The old /96 went back after its Tunnel was deleted.
-	next := &fakeConn{id: "conn-next", network: "corp"}
-	require.NoError(t, p.OnConnect(ctx, "agent-next", "agent-next", next))
-	require.Equal(t, oldConn.overlay, next.overlay, "old /96 was not released after the delete")
+	next := attach(t, p, "att-next", "agent-next")
+	require.Equal(t, oldV6, next, "old /96 was not released after the delete")
 }
 
 // TestTunnelPublisherQuarantinesUntilTunnelIsGone: an allocation stays out of
@@ -448,56 +236,58 @@ func TestTunnelPublisherQuarantinesUntilTunnelIsGone(t *testing.T) {
 				Build()
 			p, _ := newPublisherWithClient(t, c)
 
-			conn := &fakeConn{id: "conn-d", network: "corp"}
-			require.NoError(t, p.OnConnect(ctx, "agent-d", "agent-d", conn))
-			firstOverlay := conn.overlay
+			const id = "att-d"
+			first := attach(t, p, id, "agent-d")
 			settle(t, p)
 
-			tc.hold(t, c, &failing, conn.ID())
-			require.NoError(t, p.OnDisconnect(ctx, "agent-d", conn.ID()))
+			tc.hold(t, c, &failing, id)
+			p.ReleaseAddress(id)
 			require.Eventually(t, func() bool {
 				p.mu.Lock()
 				defer p.mu.Unlock()
-				st := p.tunnels[conn.ID()]
+				st := p.tunnels[id]
 				return st != nil && st.attempts > 0
 			}, 2*time.Second, 10*time.Millisecond, "failed delete was not kept for retry")
 
-			next := &fakeConn{id: "conn-e", network: "corp"}
-			require.NoError(t, p.OnConnect(ctx, "agent-e", "agent-e", next))
-			require.NotEqual(t, firstOverlay, next.overlay, "address reused before the Tunnel was gone")
+			next := attach(t, p, "att-e", "agent-e")
+			require.NotEqual(t, first, next, "address reused before the Tunnel was gone")
 
-			tc.free(t, c, &failing, conn.ID())
+			tc.free(t, c, &failing, id)
 			retryNow(p)
 			settle(t, p)
-			require.False(t, tunnelExists(t, c, conn.ID()))
+			require.False(t, tunnelExists(t, c, id))
 
-			reused := &fakeConn{id: "conn-f", network: "corp"}
-			require.NoError(t, p.OnConnect(ctx, "agent-f", "agent-f", reused))
-			require.Equal(t, firstOverlay, reused.overlay, "address stayed quarantined after the Tunnel was gone")
+			reused := attach(t, p, "att-f", "agent-f")
+			require.Equal(t, first, reused, "address stayed quarantined after the Tunnel was gone")
 		})
 	}
 }
 
-func TestTunnelPublisherOnConnectUnresolvedNetwork(t *testing.T) {
+func TestTunnelPublisherAssignAddressUnresolvedNetwork(t *testing.T) {
 	ctx := context.Background()
 	p, _, _ := newPublisher(t)
 
-	conn := &fakeConn{id: "conn-x", network: "unknown"}
-	err := p.OnConnect(ctx, "agent-x", "agent-x", conn)
-	require.Error(t, err, "connect to an unprovisioned network fails")
-	require.Nil(t, conn.vniID, "nothing assigned when the network is unresolved")
+	_, err := p.AssignAddress(ctx, "att-x", tunnet.NetworkID{0x00, 0x00, 0x09}, nil)
+	require.Error(t, err, "an attachment to an unprovisioned network got an address")
+	p.mu.Lock()
+	n := len(p.tunnels)
+	p.mu.Unlock()
+	require.Zero(t, n, "state was recorded when the network is unresolved")
 }
 
-func TestTunnelPublisherOnDisconnectOrphan(t *testing.T) {
-	ctx := context.Background()
+func TestTunnelPublisherReleaseAddressUnknownID(t *testing.T) {
 	p, _, _ := newPublisher(t)
-	// No allocation record and no Tunnel object: disconnect is a safe no-op.
-	require.NoError(t, p.OnDisconnect(ctx, "agent-z", "conn-z"))
+	// No allocation record and no Tunnel object: the release is a safe no-op.
+	p.ReleaseAddress("att-z")
+	p.mu.Lock()
+	tunnelsLeft := len(p.tunnels)
+	p.mu.Unlock()
+	require.Zero(t, tunnelsLeft)
 }
 
-// TestTunnelPublisherConnectsWhileAPIServerIsDown: connects work with every
-// Tunnel call failing, and the Tunnel is written when the apiserver is back.
-func TestTunnelPublisherConnectsWhileAPIServerIsDown(t *testing.T) {
+// TestTunnelPublisherAttachesWhileAPIServerIsDown: attachments get addresses
+// with every Tunnel call failing, and the Tunnel is written when the apiserver is back.
+func TestTunnelPublisherAttachesWhileAPIServerIsDown(t *testing.T) {
 	ctx := context.Background()
 	var down atomic.Bool
 	down.Store(true)
@@ -522,32 +312,33 @@ func TestTunnelPublisherConnectsWhileAPIServerIsDown(t *testing.T) {
 		Build()
 	p, _ := newPublisherWithClient(t, c)
 
-	conn := &fakeConn{id: "conn-offline", network: "corp"}
-	require.NoError(t, p.OnConnect(ctx, "agent-offline", "agent-offline", conn))
-	require.NotEmpty(t, conn.overlay)
+	const id = "att-offline"
+	v6 := attach(t, p, id, "agent-offline")
+	// The address comes at once, also while the apiserver is down.
+	require.True(t, v6.Addr().Is6() && v6.Bits() == 96 && tunnet.NetworkPrefix(testNetwork).Contains(v6.Addr()),
+		"address = %s, want a /96 of the network", v6)
 	require.Eventually(t, func() bool {
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		return p.tunnels[conn.ID()].attempts > 0
+		return p.tunnels[id].attempts > 0
 	}, 2*time.Second, 10*time.Millisecond, "the Tunnel write was not tried")
 
 	down.Store(false)
 	retryNow(p)
 	settle(t, p)
 	var got vpcv1alpha1.Tunnel
-	require.NoError(t, c.Get(ctx, client.ObjectKey{Name: conn.ID()}, &got))
-	require.Equal(t, conn.addresses, got.Status.Addresses)
+	require.NoError(t, c.Get(ctx, client.ObjectKey{Name: id}, &got))
+	require.Equal(t, []string{v6.String()}, got.Status.Addresses)
 }
 
 // TestTunnelPublisherRecoveredWriteRetriesOthers: when a write that failed
 // succeeds, the other writes that wait for a retry go at once.
 func TestTunnelPublisherRecoveredWriteRetriesOthers(t *testing.T) {
-	ctx := context.Background()
 	cases := []struct {
 		name string
-		// published: conn-a has a Tunnel before the outage, and its delete recovers.
+		// published: att-a has a Tunnel before the outage, and its delete recovers.
 		published bool
-		// firstTry: conn-a connects after the others fail, and its writes do not fail.
+		// firstTry: att-a attaches after the others fail, and its writes do not fail.
 		firstTry    bool
 		wantRetried bool
 	}{
@@ -557,9 +348,10 @@ func TestTunnelPublisherRecoveredWriteRetriesOthers(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			const idA = "att-a"
 			var down atomic.Bool
 			fail := func(name string) error {
-				if down.Load() && !(tc.firstTry && name == "conn-a") {
+				if down.Load() && !(tc.firstTry && name == idA) {
 					return apierrors.NewServiceUnavailable("apiserver is down")
 				}
 				return nil
@@ -583,8 +375,7 @@ func TestTunnelPublisherRecoveredWriteRetriesOthers(t *testing.T) {
 				}).
 				Build()
 			p, _ := newPublisherWithClient(t, c)
-			connA := &fakeConn{id: "conn-a", network: "corp"}
-			others := []string{"conn-b", "conn-c"}
+			others := []string{"att-b", "att-c"}
 
 			// held is after the test ends, so no write retries on its own delay.
 			held := time.Now().Add(time.Hour)
@@ -608,50 +399,50 @@ func TestTunnelPublisherRecoveredWriteRetriesOthers(t *testing.T) {
 			}
 
 			if tc.published {
-				require.NoError(t, p.OnConnect(ctx, "agent-a", "agent-a", connA))
+				attach(t, p, idA, "agent-a")
 				settle(t, p)
 			}
 			down.Store(true)
 			switch {
 			case tc.published:
-				require.NoError(t, p.OnDisconnect(ctx, "agent-a", connA.ID()))
-				hold(connA.ID())
+				p.ReleaseAddress(idA)
+				hold(idA)
 			case !tc.firstTry:
-				require.NoError(t, p.OnConnect(ctx, "agent-a", "agent-a", connA))
-				hold(connA.ID())
+				attach(t, p, idA, "agent-a")
+				hold(idA)
 			}
 			for _, id := range others {
-				require.NoError(t, p.OnConnect(ctx, id, id, &fakeConn{id: id, network: "corp"}))
+				attach(t, p, id, id)
 				hold(id)
 			}
 			for _, id := range others {
 				attempts, _ := retry(id)
-				require.Equalf(t, 1, attempts, "%s retried on its own delay before conn-a wrote", id)
+				require.Equalf(t, 1, attempts, "%s retried on its own delay before %s wrote", id, idA)
 			}
 
 			if tc.firstTry {
-				require.NoError(t, p.OnConnect(ctx, "agent-a", "agent-a", connA))
+				attach(t, p, idA, "agent-a")
 			} else {
 				down.Store(false)
 				p.mu.Lock()
-				p.tunnels[connA.ID()].retryAt = time.Time{}
+				p.tunnels[idA].retryAt = time.Time{}
 				p.mu.Unlock()
 				p.wakeWorker()
 			}
 
 			if tc.wantRetried {
 				require.Eventually(t, func() bool {
-					return tunnelExists(t, c, "conn-b") && tunnelExists(t, c, "conn-c")
-				}, time.Second, 5*time.Millisecond, "the waiting writes did not go after the write of conn-a succeeded")
-				require.Equal(t, !tc.published, tunnelExists(t, c, connA.ID()))
+					return tunnelExists(t, c, "att-b") && tunnelExists(t, c, "att-c")
+				}, time.Second, 5*time.Millisecond, "the waiting writes did not go after the write of att-a succeeded")
+				require.Equal(t, !tc.published, tunnelExists(t, c, idA))
 				return
 			}
 			require.Eventually(t, func() bool {
 				p.mu.Lock()
 				defer p.mu.Unlock()
-				st := p.tunnels[connA.ID()]
+				st := p.tunnels[idA]
 				return st != nil && st.live != nil && st.live.published
-			}, 5*time.Second, 5*time.Millisecond, "the first write of conn-a did not succeed")
+			}, 5*time.Second, 5*time.Millisecond, "the first write of att-a did not succeed")
 			for _, id := range others {
 				attempts, retryAt := retry(id)
 				require.Equalf(t, 1, attempts, "%s was retried", id)
@@ -661,10 +452,9 @@ func TestTunnelPublisherRecoveredWriteRetriesOthers(t *testing.T) {
 	}
 }
 
-// TestTunnelPublisherDisconnectBeforeWrite: addresses of a connection closed
-// before its Tunnel write go back at once with no apiserver call.
-func TestTunnelPublisherDisconnectBeforeWrite(t *testing.T) {
-	ctx := context.Background()
+// TestTunnelPublisherReleaseBeforeWrite: the /96 of an attachment released
+// before its Tunnel write goes back at once with no apiserver call.
+func TestTunnelPublisherReleaseBeforeWrite(t *testing.T) {
 	var calls atomic.Int32
 	c := fake.NewClientBuilder().
 		WithScheme(publisherScheme(t)).
@@ -681,21 +471,20 @@ func TestTunnelPublisherDisconnectBeforeWrite(t *testing.T) {
 		}).
 		Build()
 	p, _ := newPublisherWithClient(t, c)
-	// Hold the worker so the disconnect comes before any write.
+	// Hold the worker so the release comes before any write.
 	p.stopWorker()
 	<-p.workerDone
 
-	conn := &fakeConn{id: "conn-brief", network: "corp"}
-	require.NoError(t, p.OnConnect(ctx, "agent-brief", "agent-brief", conn))
-	require.NoError(t, p.OnDisconnect(ctx, "agent-brief", conn.ID()))
+	first := attach(t, p, "att-brief", "agent-brief")
+	p.ReleaseAddress("att-brief")
 
 	p.mu.Lock()
-	require.Empty(t, p.tunnels)
+	tunnelsLeft := len(p.tunnels)
 	p.mu.Unlock()
-	next := &fakeConn{id: "conn-next", network: "corp"}
-	require.NoError(t, p.OnConnect(ctx, "agent-next", "agent-next", next))
-	require.Equal(t, conn.overlay, next.overlay, "addresses were not released at disconnect")
-	require.Zero(t, calls.Load(), "a Tunnel call was made for a connection that was never written")
+	require.Zero(t, tunnelsLeft)
+	next := attach(t, p, "att-next", "agent-next")
+	require.Equal(t, first, next, "the /96 was not released at once")
+	require.Zero(t, calls.Load(), "a Tunnel call was made for an attachment that was never written")
 }
 
 // TestTunnelPublisherCreateFindsExistingTunnel covers a create that finds a
@@ -704,13 +493,13 @@ func TestTunnelPublisherCreateFindsExistingTunnel(t *testing.T) {
 	ctx := context.Background()
 	cases := []struct {
 		name string
-		// labels of the Tunnel present before the connect; nil means an earlier
-		// create of this same connection reached the apiserver.
+		// labels of the Tunnel present before the attachment; nil means an earlier
+		// create of this same attachment reached the apiserver.
 		labels map[string]string
 	}{
-		{name: "earlier attempt of the same connection"},
+		{name: "earlier attempt of the same attachment"},
 		{
-			name: "Tunnel of an older connection",
+			name: "Tunnel of an older attachment",
 			labels: map[string]string{
 				LabelRelay:                  "relay-0",
 				ipalloc.LabelSlot:           "000001-0100",
@@ -737,18 +526,18 @@ func TestTunnelPublisherCreateFindsExistingTunnel(t *testing.T) {
 					},
 				}).
 				Build()
+			const id = "att-existing"
 			if tc.labels != nil {
 				require.NoError(t, c.Create(ctx, &vpcv1alpha1.Tunnel{
-					ObjectMeta: metav1.ObjectMeta{Name: "conn-existing", Labels: tc.labels},
+					ObjectMeta: metav1.ObjectMeta{Name: id, Labels: tc.labels},
 				}))
 			}
 			p, _ := newPublisherWithClient(t, c)
 
-			conn := &fakeConn{id: "conn-existing", network: "corp"}
-			require.NoError(t, p.OnConnect(ctx, "agent-new", "agent-new", conn))
+			attach(t, p, id, "agent-new")
 			require.Eventually(t, func() bool {
 				var got vpcv1alpha1.Tunnel
-				if err := c.Get(ctx, client.ObjectKey{Name: conn.ID()}, &got); err != nil {
+				if err := c.Get(ctx, client.ObjectKey{Name: id}, &got); err != nil {
 					retryNow(p)
 					return false
 				}
@@ -757,13 +546,13 @@ func TestTunnelPublisherCreateFindsExistingTunnel(t *testing.T) {
 					return false
 				}
 				return true
-			}, 5*time.Second, 10*time.Millisecond, "Tunnel of the new connection was not written")
+			}, 5*time.Second, 10*time.Millisecond, "Tunnel of the new attachment was not written")
 		})
 	}
 }
 
 // TestTunnelPublisherReleaseAll covers shutdown: slots go back, the Tunnel of
-// a closed connection is deleted, and a Tunnel not yet written is not created.
+// a released attachment is deleted, and a Tunnel not yet written is not created.
 func TestTunnelPublisherReleaseAll(t *testing.T) {
 	ctx := context.Background()
 	c := fake.NewClientBuilder().
@@ -771,28 +560,31 @@ func TestTunnelPublisherReleaseAll(t *testing.T) {
 		WithStatusSubresource(&vpcv1alpha1.Tunnel{}).
 		Build()
 	leaser := &countingLeaser{inner: ipalloc.NewLocalSlotLeaser()}
-	p := NewTunnelPublisher(c, stubRelay{name: "relay-0"}, leaser, vni.NewVNIAllocator())
-	p.SetNetworkID("corp", tunnet.NetworkID{0x00, 0x00, 0x01})
+	p := NewTunnelPublisher(c, "relay-0", leaser)
+	p.SetNetworkID("corp", testNetwork)
 
-	closed := &fakeConn{id: "conn-closed", network: "corp"}
-	require.NoError(t, p.OnConnect(ctx, "agent-closed", "agent-closed", closed))
+	const released, unwritten = "att-released", "att-unwritten"
+	attach(t, p, released, "agent-released")
 	settle(t, p)
 	// Hold the worker so the delete is left for ReleaseAll.
 	p.stopWorker()
 	<-p.workerDone
-	require.NoError(t, p.OnDisconnect(ctx, "agent-closed", closed.ID()))
+	p.ReleaseAddress(released)
 
-	unwritten := &fakeConn{id: "conn-unwritten", network: "corp"}
-	require.NoError(t, p.OnConnect(ctx, "agent-unwritten", "agent-unwritten", unwritten))
+	lost := 0
+	_, err := p.AssignAddress(ctx, unwritten, testNetwork, func() { lost++ })
+	require.NoError(t, err)
+	p.PublishAddress(unwritten, TunnelInfo{Name: "agent-unwritten"})
 
 	releaseCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	require.NoError(t, p.ReleaseAll(releaseCtx))
 
-	require.False(t, tunnelExists(t, c, closed.ID()), "Tunnel of the closed connection was not deleted")
-	require.False(t, tunnelExists(t, c, unwritten.ID()), "Tunnel was created after ReleaseAll")
+	require.False(t, tunnelExists(t, c, released), "Tunnel of the released attachment was not deleted")
+	require.False(t, tunnelExists(t, c, unwritten), "Tunnel was created after ReleaseAll")
+	require.Equal(t, 1, lost, "onLost of the live attachment did not run")
 	require.Equal(t, leaser.leaseCount(), leaser.releaseCount(), "a leased slot was not released")
-	_, _, _, err := p.slots.Allocate(ctx, tunnet.NetworkID{0x00, 0x00, 0x01})
+	_, _, _, err = p.slots.Allocate(ctx, testNetwork)
 	require.ErrorIs(t, err, errAllocatorClosed)
 }
 
@@ -824,46 +616,9 @@ func TestLabelValue(t *testing.T) {
 	require.NotContains(t, h, "/")
 }
 
-// TestTunnelPublisherSharedV4Pool: tenants on one relay get different /32s
-// because the shared leaser gives their slots different /24s.
-func TestTunnelPublisherSharedV4Pool(t *testing.T) {
-	ctx := context.Background()
-	leaser := ipalloc.NewLocalSlotLeaser()
-
-	connect := func(netID tunnet.NetworkID, id string) (v6, v4 netip.Prefix) {
-		c := fake.NewClientBuilder().
-			WithScheme(publisherScheme(t)).
-			WithStatusSubresource(&vpcv1alpha1.Tunnel{}).
-			Build()
-		p := NewTunnelPublisher(c, stubRelay{name: "relay-0"}, leaser, vni.NewVNIAllocator())
-		t.Cleanup(func() {
-			stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			p.ReleaseAll(stopCtx)
-		})
-		p.SetNetworkID("corp", netID)
-		conn := &fakeConn{id: id, network: "corp"}
-		require.NoError(t, p.OnConnect(ctx, id, id, conn))
-		require.Len(t, conn.addresses, 2, "connect must carry both families")
-		return netip.MustParsePrefix(conn.addresses[0]), netip.MustParsePrefix(conn.addresses[1])
-	}
-
-	v6a, v4a := connect(tunnet.NetworkID{0x00, 0x00, 0x01}, "conn-tenant-a")
-	v6b, v4b := connect(tunnet.NetworkID{0x00, 0x00, 0x02}, "conn-tenant-b")
-
-	slotOf := func(p netip.Prefix) uint16 {
-		b := p.Addr().As16()
-		return uint16(b[9])<<8 | uint16(b[10])
-	}
-	require.Equal(t, slotOf(v6a), slotOf(v6b),
-		"precondition: both tenants must hold the same slot id for this to test anything")
-	require.NotEqual(t, v4a.Addr(), v4b.Addr(), "two tenants were handed the same /32")
-}
-
 // TestTunnelPublisherSlowWriteDoesNotDelayOthers: a hung create does not hold
-// back other connections, and its ID gets no second write.
+// back other attachments, and its ID gets no second write.
 func TestTunnelPublisherSlowWriteDoesNotDelayOthers(t *testing.T) {
-	ctx := context.Background()
 	slowStarted := make(chan struct{})
 	release := make(chan struct{})
 	var slowCreates atomic.Int32
@@ -872,7 +627,7 @@ func TestTunnelPublisherSlowWriteDoesNotDelayOthers(t *testing.T) {
 		WithStatusSubresource(&vpcv1alpha1.Tunnel{}).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-				if obj.GetName() == "conn-slow" {
+				if obj.GetName() == "att-slow" {
 					if slowCreates.Add(1) == 1 {
 						close(slowStarted)
 					}
@@ -888,7 +643,7 @@ func TestTunnelPublisherSlowWriteDoesNotDelayOthers(t *testing.T) {
 		Build()
 	p, _ := newPublisherWithClient(t, c)
 
-	require.NoError(t, p.OnConnect(ctx, "agent-slow", "agent-slow", &fakeConn{id: "conn-slow", network: "corp"}))
+	attach(t, p, "att-slow", "agent-slow")
 	select {
 	case <-slowStarted:
 	case <-time.After(2 * time.Second):
@@ -897,8 +652,8 @@ func TestTunnelPublisherSlowWriteDoesNotDelayOthers(t *testing.T) {
 
 	fast := make([]string, 2*syncParallelism)
 	for i := range fast {
-		fast[i] = fmt.Sprintf("conn-fast-%d", i)
-		require.NoError(t, p.OnConnect(ctx, "agent-fast", "agent-fast", &fakeConn{id: fast[i], network: "corp"}))
+		fast[i] = fmt.Sprintf("att-fast-%d", i)
+		attach(t, p, fast[i], "agent-fast")
 	}
 	require.Eventually(t, func() bool {
 		for _, id := range fast {
@@ -907,23 +662,23 @@ func TestTunnelPublisherSlowWriteDoesNotDelayOthers(t *testing.T) {
 			}
 		}
 		return true
-	}, 2*time.Second, 5*time.Millisecond, "a slow create held back the other Tunnels")
+		// The slow create stays blocked for syncTimeout, which is longer than this wait.
+	}, 5*time.Second, 5*time.Millisecond, "a slow create held back the other Tunnels")
 
 	retryNow(p)
 	require.Never(t, func() bool { return slowCreates.Load() > 1 }, 200*time.Millisecond, 10*time.Millisecond,
 		"a second write started for an ID with a write in flight")
-	require.False(t, tunnelExists(t, c, "conn-slow"))
+	require.False(t, tunnelExists(t, c, "att-slow"))
 
 	close(release)
 	settle(t, p)
-	require.True(t, tunnelExists(t, c, "conn-slow"))
+	require.True(t, tunnelExists(t, c, "att-slow"))
 	require.EqualValues(t, 1, slowCreates.Load())
 }
 
 // TestTunnelPublisherLimitsWritesInFlight covers the write limit: with every
 // create blocked, no more than syncParallelism run at once.
 func TestTunnelPublisherLimitsWritesInFlight(t *testing.T) {
-	ctx := context.Background()
 	release := make(chan struct{})
 	var inFlight, maxInFlight atomic.Int32
 	c := fake.NewClientBuilder().
@@ -948,8 +703,8 @@ func TestTunnelPublisherLimitsWritesInFlight(t *testing.T) {
 
 	ids := make([]string, syncParallelism+4)
 	for i := range ids {
-		ids[i] = fmt.Sprintf("conn-%d", i)
-		require.NoError(t, p.OnConnect(ctx, "agent", "agent", &fakeConn{id: ids[i], network: "corp"}))
+		ids[i] = fmt.Sprintf("att-%d", i)
+		attach(t, p, ids[i], "agent")
 	}
 	require.Eventually(t, func() bool { return inFlight.Load() == syncParallelism },
 		2*time.Second, 5*time.Millisecond, "writes did not reach the limit")
@@ -989,11 +744,11 @@ func TestTunnelPublisherAssignAddress(t *testing.T) {
 	_, err := p.AssignAddress(ctx, "att-0", netID, nil)
 	require.Error(t, err, "a live attachment ID got a second address")
 
-	// A v1 connection gets the first /32 of the slot.
-	conn := &fakeConn{id: "conn-a", network: "corp"}
-	require.NoError(t, p.OnConnect(ctx, "agent", "agent", conn))
-	require.Len(t, conn.addresses, 2)
-	require.Equal(t, byte(0), netip.MustParsePrefix(conn.addresses[1]).Addr().As4()[3], "v4 = %s", conn.addresses[1])
+	// The attachments hold no /32: the next allocation of the slot gets its first /32.
+	v6, v4, alloc, err := p.slots.Allocate(ctx, netID)
+	require.NoError(t, err)
+	require.Equal(t, byte(0), v4.Addr().As4()[3], "v4 = %s", v4)
+	p.slots.Release(alloc, v6, v4)
 
 	// A second release of one /96 must not free another user's /96.
 	p.ReleaseAddress("att-0")
@@ -1004,7 +759,7 @@ func TestTunnelPublisherAssignAddress(t *testing.T) {
 	next, err := p.AssignAddress(ctx, "att-4", netID, nil)
 	require.NoError(t, err)
 	require.NotEqual(t, again, next)
-	require.NotEqual(t, conn.overlay, next.String())
+	require.False(t, seen[next], "a /96 in use was given again")
 }
 
 // TestTunnelPublisherPublishAddress covers the Tunnel of an attachment: its

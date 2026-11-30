@@ -86,7 +86,7 @@ func NewManager(path string, enroll EnrollFunc, opts ...ManagerOption) *Manager 
 }
 
 // NewFileManager returns a Manager for the identity file at path. It never
-// enrolls: the file comes from "apoxy alpha vpc enroll" or from a call to
+// enrolls: the file comes from "apoxy vpc enroll" or from a call to
 // EnrollFile, and that program replaces it before the cert expires.
 func NewFileManager(path string, opts ...ManagerOption) *Manager {
 	return NewManager(path, nil, opts...)

@@ -13,12 +13,7 @@ import (
 )
 
 // EgressGatewaySpec configures per-network egress-gateway (exit-node)
-// semantics: agents may advertise default routes and the relay SNATs strictly
-// within this network's routing domain.
-//
-// NOTE: the current relay implementation is a relay-global boolean, so this
-// field is not honored until per-network routing-domain semantics land in the
-// relay router (APO-729).
+// semantics. The relays ignore it: they refuse a default route from an agent.
 type EgressGatewaySpec struct {
 	// Whether the egress gateway is enabled. Default is false.
 	// +optional
@@ -42,8 +37,7 @@ type VPCNetworkDNS struct {
 }
 
 type VPCNetworkSpec struct {
-	// Per-network egress-gateway (exit-node) semantics. Not honored until the
-	// relay router implements per-network routing domains (APO-729).
+	// Per-network egress-gateway (exit-node) semantics. The relays ignore it.
 	// +optional
 	EgressGateway *EgressGatewaySpec `json:"egressGateway,omitempty"`
 
@@ -65,14 +59,15 @@ const (
 	MaxMTU = 1412
 )
 
-// VPCNetworkCredentials carries the network's connect credential.
+// VPCNetworkCredentials carries the secret token of the network.
 type VPCNetworkCredentials struct {
-	// Bearer token for authenticating with the network's relays.
+	// Secret token of the network. The relays do not accept it: a host
+	// connects with a certificate from apoxy vpc connect or apoxy vpc enroll.
 	Token string `json:"token,omitempty"`
 }
 
 type VPCNetworkStatus struct {
-	// Credentials for authenticating with the network's relays.
+	// Credentials of the network.
 	// +optional
 	Credentials *VPCNetworkCredentials `json:"credentials,omitempty,omitzero"`
 
@@ -185,18 +180,9 @@ func (n *VPCNetwork) GetStatus() resource.StatusSubResource {
 	return &n.Status
 }
 
-// getVPCNetworkEgress summarizes the egress-gateway setting.
-func getVPCNetworkEgress(n *VPCNetwork) string {
-	if n.Spec.EgressGateway != nil && n.Spec.EgressGateway.Enabled {
-		return "Enabled"
-	}
-	return "Disabled"
-}
-
 func vpcNetworkColumns() []metav1.TableColumnDefinition {
 	return []metav1.TableColumnDefinition{
 		{Name: "Name", Type: "string", Format: "name", Description: "Name of the network"},
-		{Name: "Egress", Type: "string", Description: "Egress gateway setting"},
 		{Name: "CIDR", Type: "string", Description: "Overlay address space"},
 		{Name: "Age", Type: "string", Description: "Time since creation"},
 	}
@@ -206,7 +192,6 @@ func vpcNetworkRow(n *VPCNetwork) metav1.TableRow {
 	return metav1.TableRow{
 		Cells: []interface{}{
 			n.Name,
-			getVPCNetworkEgress(n),
 			n.Status.OverlayCIDR,
 			formatAge(n.CreationTimestamp.Time),
 		},

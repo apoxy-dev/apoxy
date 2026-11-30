@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/apoxy-dev/icx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gvisor.dev/gvisor/pkg/tcpip"
@@ -17,8 +16,6 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv6"
 
 	"github.com/apoxy-dev/apoxy/pkg/netstack"
-	"github.com/apoxy-dev/apoxy/pkg/tunnel/batchpc"
-	"github.com/apoxy-dev/apoxy/pkg/tunnel/l2pc"
 )
 
 var (
@@ -38,7 +35,6 @@ func TestStackClose(t *testing.T) {
 		{name: "stack with a listener and a pending dial", open: openStack(true)},
 		{name: "tun device idle", open: openTun(false)},
 		{name: "tun device with a full read queue", open: openTun(true)},
-		{name: "icx network running", open: openICX},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -117,34 +113,6 @@ func openTun(full bool) func(t *testing.T) func() {
 			assert.NoError(t, dev.Close())
 			<-stopped
 		}
-	}
-}
-
-func openICX(t *testing.T) func() {
-	conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	require.NoError(t, err)
-	pc, err := batchpc.New("udp4", conn)
-	require.NoError(t, err)
-	phy, err := l2pc.NewL2PacketConn(pc)
-	require.NoError(t, err)
-	local := conn.LocalAddr().(*net.UDPAddr).AddrPort()
-	h, err := icx.NewHandler(
-		icx.WithLocalAddr(netstack.ToFullAddress(netip.AddrPortFrom(local.Addr().Unmap(), local.Port()))),
-		icx.WithLayer3VirtFrames(),
-	)
-	require.NoError(t, err)
-	n, err := netstack.NewICXNetwork(h, phy, netstack.TunnelMTU, nil, "")
-	require.NoError(t, err)
-	started := make(chan struct{})
-	go func() {
-		defer close(started)
-		_ = n.Start(context.Background())
-	}()
-	// The routers close the network first and then the underlay.
-	return func() {
-		assert.NoError(t, n.Close())
-		assert.NoError(t, phy.Close())
-		<-started
 	}
 }
 

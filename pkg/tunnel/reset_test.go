@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"net"
+	"net/netip"
 	"path/filepath"
 	"testing"
 	"time"
@@ -13,6 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/apoxy-dev/apoxy/pkg/cryptoutils"
+	tunconn "github.com/apoxy-dev/apoxy/pkg/tunnel/connection"
+	"github.com/apoxy-dev/apoxy/pkg/tunnel/router"
 )
 
 func TestStatelessResetKey(t *testing.T) {
@@ -181,3 +184,24 @@ func resetToken(t *testing.T, addr string) []byte {
 	require.GreaterOrEqual(t, n, 16+5)
 	return b[n-16 : n]
 }
+
+// stubRouter is a router that programs nothing. Start blocks until the context
+// is canceled, the way the real routers do.
+type stubRouter struct{}
+
+func (s *stubRouter) Start(ctx context.Context) error {
+	<-ctx.Done()
+	return nil
+}
+
+func (s *stubRouter) AddAddr(netip.Prefix, tunconn.Connection) error { return nil }
+
+func (s *stubRouter) DelAddr(netip.Prefix) error { return nil }
+
+func (s *stubRouter) AddRoute(netip.Prefix) error { return nil }
+
+func (s *stubRouter) DelRoute(netip.Prefix) error { return nil }
+
+func (s *stubRouter) Close() error { return nil }
+
+var _ router.Router = (*stubRouter)(nil)

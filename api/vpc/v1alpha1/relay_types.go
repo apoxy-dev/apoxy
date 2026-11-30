@@ -39,7 +39,7 @@ type RelaySpec struct {
 type RelayStatus struct {
 	// Alive-and-accepting. Flipped by the lease watcher on expiry/renewal
 	// transitions (crash) and by the relay itself at drain start. The only
-	// liveness signal consumers see; count connections via Tunnels by
+	// liveness signal consumers see; count attachments via Tunnels by
 	// relayRef.
 	// +optional
 	Ready bool `json:"ready,omitempty"`
@@ -68,7 +68,7 @@ func (ps *RelayStatus) CopyTo(obj resource.ObjectWithStatusSubResource) {
 // +genclient:nonNamespaced
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
-// Relay tracks one relay instance serving tunnel connections.
+// Relay tracks one relay instance that serves VPC attachments.
 type Relay struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

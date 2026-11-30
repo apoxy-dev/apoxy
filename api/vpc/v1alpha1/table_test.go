@@ -24,24 +24,25 @@ func TestConvertToTable(t *testing.T) {
 		wantCells []interface{}
 	}{
 		{
+			// The relays ignore the egress gateway field, so the table does not show it.
 			name: "vpcnetwork",
 			obj: &VPCNetwork{
 				ObjectMeta: metav1.ObjectMeta{Name: "corp", CreationTimestamp: created},
 				Spec:       VPCNetworkSpec{EgressGateway: &EgressGatewaySpec{Enabled: true}},
 				Status:     VPCNetworkStatus{OverlayCIDR: "fd00:1234::/72"},
 			},
-			columns:   []string{"Name", "Egress", "CIDR", "Age"},
+			columns:   []string{"Name", "CIDR", "Age"},
 			rows:      1,
-			wantCells: []interface{}{"corp", "Enabled", "fd00:1234::/72", "5m"},
+			wantCells: []interface{}{"corp", "fd00:1234::/72", "5m"},
 		},
 		{
-			name: "vpcnetwork egress disabled by default",
+			name: "vpcnetwork with no status",
 			obj: &VPCNetwork{
 				ObjectMeta: metav1.ObjectMeta{Name: "corp", CreationTimestamp: created},
 			},
-			columns:   []string{"Name", "Egress", "CIDR", "Age"},
+			columns:   []string{"Name", "CIDR", "Age"},
 			rows:      1,
-			wantCells: []interface{}{"corp", "Disabled", "", "5m"},
+			wantCells: []interface{}{"corp", "", "5m"},
 		},
 		{
 			name: "vpcservice",
