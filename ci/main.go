@@ -289,7 +289,7 @@ Instructions:
 Commits:
 %s`, newTag, previousTag, commitLog)
 
-	result, err := dag.LLM().
+	result, err := dag.LLM(dagger.LLMOpts{Model: changelogModel}).
 		WithPrompt(prompt).
 		LastReply(ctx)
 	if err != nil {
