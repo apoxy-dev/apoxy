@@ -16,6 +16,8 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
+	"gvisor.dev/gvisor/pkg/tcpip/network/ipv6"
 
 	"github.com/apoxy-dev/apoxy/pkg/vpc/identity"
 	"github.com/apoxy-dev/apoxy/pkg/vpc/internal/proc"
@@ -287,7 +289,8 @@ func TestPairHeld(t *testing.T) {
 }
 
 // TestPairHeldServerInitial ends a dial of a to the second address of b while b answers it: the pair
-// to the first address opens first. The late server Initials of b start no second pair at a.
+// to the first address opens first. The late server Initials of b start no second pair at a, and
+// the accept pair of b for that dial ends soon after b has the direct path to a.
 func TestPairHeldServerInitial(t *testing.T) {
 	t.Parallel()
 	w, r1, r2, _ := cutRelays(t)
@@ -304,10 +307,19 @@ func TestPairHeldServerInitial(t *testing.T) {
 	echo(t, b.stack, b1.addr, 9000)
 	a.hasRoutes(t, slot2)
 
+	// A socket that does not answer: a port unreachable from b2 could start a dial of b.
+	sink, err := gonet.DialUDP(b.stack, fullAddr(b2.addr, 9000), nil, ipv6.ProtocolNumber)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sink.Close() })
+
 	// The answers of b on relay-2 drop, so the dial of a to b2 waits while b has its Initial.
 	block.out.Store(true)
 	send(t, a.stack, ea.addr, b2.addr, 9000, "a to b2")
-	require.Eventually(t, func() bool { return len(pairsOf(b)) == 1 }, 5*time.Second, 10*time.Millisecond, "b accepts the dial of a to b2")
+	accept := flow{own: channelOf(b2.addr), peer: channelOf(ea.addr)}
+	require.Eventually(t, func() bool {
+		pb := pairsOf(b)
+		return len(pb) == 1 && pb[0].flow == accept
+	}, 5*time.Second, 10*time.Millisecond, "b accepts the dial of a to b2")
 	ping(t, a.stack, ea.addr, b1.addr, 9000, "a to b1")
 	var pa []pairSnap
 	require.Eventually(t, func() bool {
@@ -316,12 +328,32 @@ func TestPairHeldServerInitial(t *testing.T) {
 	}, 5*time.Second, 10*time.Millisecond, "the pair to b2 ends at the open of the pair to b1")
 	require.Equal(t, channelOf(b1.addr), pa[0].flow.peer)
 	want := []pairID{{pa[0].flow, true, pa[0].inst}}
-	// The server of b sends its Initial again until its handshake ends.
+	// The server of b sends its Initial again until its handshake ends. The last Initial of a came
+	// before this, so a pair that waits 5 s with no packet stays past heldEnd.
 	block.out.Store(false)
-	for end := time.Now().Add(peerCallTimeout); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+	start := time.Now()
+	var direct, one time.Duration // The first times after start at which b is direct and has one pair.
+	for time.Since(start) < peerCallTimeout {
 		require.Equal(t, want, pairIDs(a), "a keeps one pair")
+		now := time.Since(start)
+		if direct == 0 && slices.ContainsFunc(b.a.Status().Direct, func(d DirectStatus) bool { return d.State == DirectDirect }) {
+			direct = now
+		}
+		if one == 0 && len(pairsOf(b)) == 1 {
+			one = now
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
+	require.True(t, direct > 0 && direct < time.Second, "b has the direct path to a in 1 s, not %v", direct)
+	require.True(t, one > 0 && one < heldEnd, "the accept pair of b for the ended dial ends in %v, not %v", heldEnd, one)
+	pb := pairsOf(b)
+	require.Len(t, pb, 1, "b keeps one pair")
+	require.Equal(t, flow{own: channelOf(b1.addr), peer: channelOf(ea.addr)}, pb[0].flow, "b keeps the pair on b1")
 }
+
+// heldEnd is the most time from the last Initial of an ended dial to the end of its accept pair,
+// with a direct pair from 1 s: the quiet time of 1 s, a root tick and a loaded host.
+const heldEnd = 3 * time.Second
 
 // TestPairClaims gives two peers of a one prefix: the first pair holds it until it ends. The path to
 // the first peer is blocked, because its route would take the channel of the second one too.

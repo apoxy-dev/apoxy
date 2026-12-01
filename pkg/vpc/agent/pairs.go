@@ -312,7 +312,7 @@ func (r *root) peerListMsg(m peerList) {
 }
 
 // held sends heldMsg to each pair that is not open while an open pair holds its peer end, as a
-// head to a held prefix starts no pair. The root also runs it at each tick.
+// head to a held prefix starts no pair. The root also runs it at each tick and when a pair goes direct.
 func (r *root) held() {
 	for _, rec := range r.pp.recs {
 		if rec.open || rec.ending {
@@ -320,7 +320,8 @@ func (r *root) held() {
 		}
 		// An open pair with no direct peer ends.
 		if h := r.claimHolder(rec.flow.peer); h != nil && h.peer != nil && !h.ending {
-			rec.p.mb.Send(heldMsg{})
+			// A direct holder on the same peer address shows that the peer of that address is live.
+			rec.p.mb.Send(heldMsg{direct: h.st.direct && h.flow.peer == rec.flow.peer})
 		}
 	}
 }
@@ -332,11 +333,15 @@ func (r *root) pairStatus(m pairStatus) {
 	if rec == nil {
 		return
 	}
+	was := rec.st.direct
 	rec.st = m.st
 	if m.st.direct && rec.peer != nil && rec.peer.Addr() != m.st.addr {
 		rec.peer.SetAddr(m.st.addr)
 	}
 	r.directRoutes()
+	if m.st.direct && !was {
+		r.held()
+	}
 }
 
 // directRoutes makes the direct routes of each pair the prefixes that it holds while it is direct.

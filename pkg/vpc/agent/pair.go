@@ -37,6 +37,9 @@ const (
 	defaultPairOpenTimeout = 30 * time.Second
 	// maxPeerStreams is the most incoming streams of a channel.
 	maxPeerStreams = 8
+	// heldDirectWait is the quiet time after which an accept pair ends while a direct pair holds its
+	// peer end. It is more than the RTT of a relay path, so a live handshake continues.
+	heldDirectWait = time.Second
 )
 
 // peerQUIC is the QUIC config of the channels. A channel packet of 1248 B or less fits each path,
@@ -454,8 +457,12 @@ func (p *pair) handle(m any) {
 		p.end(dp.PeerCloseCode_PEER_CLOSE_CODE_DUPLICATE, "agent keeps another channel with this peer")
 	case heldMsg:
 		// An accept pair can be another agent with the prefix: it gets the time of a dial and a Hello
-		// after its last packet.
-		quiet := time.Since(time.Unix(0, p.ref.used.Load())) >= peerCallTimeout
+		// after its last packet. A direct holder shows that the peer is live, so a shorter wait is enough.
+		wait := peerCallTimeout
+		if m.direct {
+			wait = heldDirectWait
+		}
+		quiet := time.Since(time.Unix(0, p.ref.used.Load())) >= wait
 		if p.cur == nil && !p.committed && (p.dial || quiet) {
 			p.end(dp.PeerCloseCode_PEER_CLOSE_CODE_DUPLICATE, "agent keeps another channel with this peer")
 		}

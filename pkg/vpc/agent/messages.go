@@ -169,7 +169,8 @@ type (
 	dupMsg struct{}
 	// heldMsg tells a pair that is not open that an open pair holds its peer end. A pair with no
 	// connection ends; a connection waits for its Hello, so that both agents keep one channel.
-	heldMsg struct{}
+	// direct is set when the open pair has a direct path and the same peer address.
+	heldMsg struct{ direct bool }
 	// identityMsg tells that the own cert changed.
 	identityMsg struct{}
 	// peerRemoved tells that the direct peer of the pair is out of the binding.
