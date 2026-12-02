@@ -72,11 +72,11 @@ func newState() *state {
 	}
 }
 
-// change is one Write: the next copy of the tables and the keys, and the counter values to set at
-// the swap. The copy shares each map of cur until the batch changes it, and then has its own copy
-// of that map. A source or route trie changes with the path-copy calls (trieChange), and for tx it
-// copies only the changed lanes. The objects that the packets change (replay windows, sequence
-// numbers, meter buckets) stay shared until the batch replaces them.
+// change is one Write: the next copy of the tables and the keys, and the counter values and the RX
+// end times to set at the swap. The copy shares each map of cur until the batch changes it, and
+// then has its own copy of that map. A source or route trie changes with the path-copy calls
+// (trieChange), and for tx it copies only the changed lanes. The objects that the packets change
+// (replay windows, sequence numbers, meter buckets) stay shared until the batch replaces them.
 type change struct {
 	st *state
 
@@ -88,6 +88,7 @@ type change struct {
 	lanes   map[portSession]bool                      // The TX lanes that it copied.
 
 	counters []counterValue
+	ends     map[*rxSA]int64 // The end times of the RX entries that a MODIFY changes.
 }
 
 // counterValue is a counter MODIFY. The swap sets it with the write lock held.

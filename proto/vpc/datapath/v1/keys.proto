@@ -32,4 +32,8 @@ message PspSaEntry {
   uint64 packets = 7;
   // RX only, Read only: the highest accepted sequence number.
   uint32 seq = 8;
+  // RX only: the end of the SA in Unix nanoseconds, a positive time, or 0 for
+  // no end. From this time, open refuses the packets of the SPI. A MODIFY of an
+  // RX entry can only make it earlier, and it changes no other field.
+  int64 end_unix_nano = 9;
 }

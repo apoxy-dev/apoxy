@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	p4 "github.com/p4lang/p4runtime/go/p4/v1"
@@ -1377,5 +1378,298 @@ func TestParallelWriters(t *testing.T) {
 		md, in, out := entries(w)
 		assertEntries(t, []*p4.TableEntry{in}, readTable(t, r, dp.TablePorts, md))
 		assertEntries(t, []*p4.TableEntry{out}, readTable(t, r, dp.TableOutPorts, md))
+	}
+}
+
+// rxEnd is an update of typ of the RX entry of spi in lane 1 of port 1 with the end time end. Only
+// an INSERT has the key.
+func rxEnd(typ p4.Update_Type, spi uint32, end int64) *p4.Update {
+	e := &dpv1.PspSaEntry{Direction: dpv1.PspSaDirection_PSP_SA_DIRECTION_RX, Spi: spi, Port: 1, Session: 1, Lane: 1, EndUnixNano: end}
+	if typ == p4.Update_INSERT {
+		e.Key = key(spi)
+	}
+	return keys(typ, e)
+}
+
+// endOf returns the end time of the RX entry of spi as a Read gives it, and false with no entry.
+func endOf(t *testing.T, tg dp.Target, spi uint32) (int64, bool) {
+	t.Helper()
+	got := readBack(t, tg, keys(p4.Update_INSERT, &dpv1.PspSaEntry{Direction: dpv1.PspSaDirection_PSP_SA_DIRECTION_RX, Spi: spi}).GetEntity())
+	if len(got) == 0 {
+		return 0, false
+	}
+	require.Len(t, got, 1)
+	x := &dpv1.PspSaEntry{}
+	require.NoError(t, got[0].GetExternEntry().GetEntry().UnmarshalTo(x))
+	return x.GetEndUnixNano(), true
+}
+
+// TestRxEnd sends a PSP packet of A1 with an RX entry that has an end time: the packet goes before
+// the end, and drops as an unknown SPI from the end on, with no delete of the entry.
+func TestRxEnd(t *testing.T) {
+	const spiEnd = 0x1b1 // A new RX entry in lane 1 of A1.
+	now := time.Now()
+	past, future := now.Add(-time.Second).UnixNano(), now.Add(time.Hour).UnixNano()
+	cases := []struct {
+		name   string
+		end    int64
+		modify int64 // A MODIFY to this end time after the INSERT, or 0.
+		// In one Write after the INSERT: a MODIFY to an end that passed, a DELETE, and an INSERT of
+		// the same SPI with this end time, or 0.
+		replace int64
+		goes    bool
+	}{
+		{name: "no end", goes: true},
+		{name: "an end in the future", end: future, goes: true},
+		{name: "an end that passed", end: past},
+		{name: "a MODIFY to an earlier end in the future", end: now.Add(2 * time.Hour).UnixNano(), modify: future, goes: true},
+		{name: "a MODIFY to an end that passed", end: future, modify: past},
+		{name: "a MODIFY of an entry with no end", modify: past},
+		{name: "a MODIFY, a DELETE and an INSERT of the SPI in one Write", end: future, replace: now.Add(2 * time.Hour).UnixNano(), goes: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRelay(t, rxEnd(p4.Update_INSERT, spiEnd, tc.end))
+			want := tc.end
+			switch {
+			case tc.replace != 0:
+				require.NoError(t, write(t.Context(), r, rxEnd(p4.Update_MODIFY, spiEnd, past),
+					rxEnd(p4.Update_DELETE, spiEnd, 0), rxEnd(p4.Update_INSERT, spiEnd, tc.replace)))
+				want = tc.replace
+			case tc.modify != 0:
+				require.NoError(t, write(t.Context(), r, rxEnd(p4.Update_MODIFY, spiEnd, tc.modify)))
+				want = tc.modify
+			}
+			r.receive(addrA1, seal(spiEnd, vniA, 1, ipv4("100.64.1.5", "100.64.2.5", 100)))
+			drops := map[int64]int64{}
+			if !tc.goes {
+				drops[int64(dp.ReasonUnknownSPI)] = 1
+			}
+			assert.Equal(t, drops, counts(t, r, dp.CounterDrops))
+			assert.Equal(t, tc.goes, len(r.sent) == 1, "the packet goes")
+			end, ok := endOf(t, r, spiEnd)
+			require.True(t, ok, "the RX entry stays")
+			assert.Equal(t, want, end)
+			// The other RX entry of A1 has no end.
+			r.receive(addrA1, seal(spiA1In, vniA, 1, ipv4("100.64.1.5", "100.64.2.5", 100)))
+			assert.Equal(t, drops, counts(t, r, dp.CounterDrops))
+		})
+	}
+}
+
+// TestRxEndPasses sends two PSP packets of one RX entry with no Write between them: the first
+// before its end time goes, and the second after it drops as an unknown SPI.
+func TestRxEndPasses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const spiEnd = 0x1b1
+		r := newRelay(t)
+		end := time.Now().Add(time.Second)
+		require.NoError(t, write(t.Context(), r, rxEnd(p4.Update_INSERT, spiEnd, end.UnixNano())))
+		pkt := func(seq uint32) []byte { return seal(spiEnd, vniA, seq, ipv4("100.64.1.5", "100.64.2.5", 100)) }
+		time.Sleep(time.Until(end) - time.Nanosecond)
+		r.receive(addrA1, pkt(1))
+		assert.Len(t, r.sent, 1, "the packet before the end time goes")
+		time.Sleep(time.Nanosecond)
+		r.receive(addrA1, pkt(2))
+		assert.Len(t, r.sent, 1, "the packet at the end time drops")
+		assert.Equal(t, map[int64]int64{int64(dp.ReasonUnknownSPI): 1}, counts(t, r, dp.CounterDrops))
+	})
+}
+
+// TestRxEndParts sends 65 PSP packets of one RX entry in one Receive, with a fake clock that
+// reaches the end time of the entry when the first part of 64 packets is sent: the packets of the
+// first part go, and the packet of the second part drops as an unknown SPI.
+func TestRxEndParts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const spiEnd, n = 0x1b1, 65
+		r := newRelay(t)
+		end := time.Now().Add(time.Second)
+		require.NoError(t, write(t.Context(), r, rxEnd(p4.Update_INSERT, spiEnd, end.UnixNano())))
+		r.onSend = func() {
+			if len(r.batches) == 1 {
+				time.Sleep(time.Until(end))
+			}
+		}
+		rx := make([]dp.RxPacket, n)
+		for i := range rx {
+			rx[i] = dp.RxPacket{From: addrA1, Payload: seal(spiEnd, vniA, uint32(i+1), ipv4("100.64.1.5", "100.64.2.5", 100))}
+		}
+		r.Receive(rx, &dp.TxBatch{})
+		assert.Equal(t, []int{n - 1}, r.batches, "the packets of each part that go")
+		assert.Equal(t, map[int64]int64{int64(dp.ReasonUnknownSPI): 1}, counts(t, r, dp.CounterDrops))
+	})
+}
+
+// TestRxEndModifyKeepsState checks that a MODIFY of the end time keeps the replay window and the
+// counts of the RX entry.
+func TestRxEndModifyKeepsState(t *testing.T) {
+	const spiEnd = 0x1b1
+	end := time.Now().Add(2 * time.Hour)
+	r := newRelay(t, rxEnd(p4.Update_INSERT, spiEnd, end.UnixNano()))
+	pkt := func(seq uint32) []byte { return seal(spiEnd, vniA, seq, ipv4("100.64.1.5", "100.64.2.5", 100)) }
+	r.receive(addrA1, pkt(5))
+	require.Len(t, r.sent, 1)
+	require.NoError(t, write(t.Context(), r, rxEnd(p4.Update_MODIFY, spiEnd, end.Add(-time.Hour).UnixNano())))
+	r.receive(addrA1, pkt(5))
+	assert.Len(t, r.sent, 1, "the replay of packet 5 after the MODIFY drops")
+	assert.Equal(t, map[int64]int64{int64(dp.ReasonOpen): 1}, counts(t, r, dp.CounterDrops))
+	r.receive(addrA1, pkt(6))
+	assert.Len(t, r.sent, 2, "packet 6 after the MODIFY goes")
+	got := readKeys(t, r)
+	assert.Contains(t, got, keyEntry{dir: dpv1.PspSaDirection_PSP_SA_DIRECTION_RX, spi: spiEnd, port: 1, session: 1, lane: 1, packets: 2, seq: 6})
+}
+
+// TestRxEndModifyConcurrent shortens the end times of two RX entries in each Write while packets
+// of one entry come and a Read takes both entries: each Read sees the same end time for both.
+// Each Write waits for a packet and a Read that end after the last Write.
+func TestRxEndModifyConcurrent(t *testing.T) {
+	const spi1, spi2, rounds = 0x1b1, 0x1b2, 200
+	end := time.Now().Add(time.Hour).UnixNano()
+	r := newRelay(t, rxEnd(p4.Update_INSERT, spi1, end), keys(p4.Update_INSERT, &dpv1.PspSaEntry{
+		Direction: dpv1.PspSaDirection_PSP_SA_DIRECTION_RX, Spi: spi2, Key: key(spi2), Port: 1, Session: 1, Lane: 2, EndUnixNano: end,
+	}))
+	stop := make(chan struct{})
+	received, read := make(chan struct{}, 1), make(chan struct{}, 1)
+	done := func(c chan struct{}) {
+		select {
+		case c <- struct{}{}:
+		default:
+		}
+	}
+	var wg sync.WaitGroup
+	defer func() {
+		close(stop)
+		wg.Wait()
+	}()
+	wg.Go(func() {
+		for seq := uint32(1); ; seq++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			r.receive(addrA1, seal(spi1, vniA, seq, ipv4("100.64.1.5", "100.64.2.5", 100)))
+			done(received)
+		}
+	})
+	wg.Go(func() {
+		all := &p4.Entity{Entity: &p4.Entity_ExternEntry{ExternEntry: &p4.ExternEntry{ExternTypeId: dp.ExternPspSa, ExternId: dp.ExternKeys}}}
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			ends := map[uint32]int64{}
+			assert.NoError(t, r.Read(t.Context(), &p4.ReadRequest{Entities: []*p4.Entity{all}}, func(e *p4.Entity) {
+				x := &dpv1.PspSaEntry{}
+				if e.GetExternEntry().GetEntry().UnmarshalTo(x) == nil {
+					ends[x.GetSpi()] = x.GetEndUnixNano()
+				}
+			}))
+			assert.Equal(t, ends[spi1], ends[spi2], "the end times in one Read")
+			done(read)
+		}
+	})
+	for i := range int64(rounds) {
+		for _, c := range []chan struct{}{received, read} {
+			select {
+			case <-c:
+			default:
+			}
+			select {
+			case <-c:
+			case <-time.After(10 * time.Second):
+				t.Fatal("no packet or Read between two Writes")
+			}
+		}
+		require.NoError(t, write(t.Context(), r, rxEnd(p4.Update_MODIFY, spi1, end-i-1), keys(p4.Update_MODIFY, &dpv1.PspSaEntry{
+			Direction: dpv1.PspSaDirection_PSP_SA_DIRECTION_RX, Spi: spi2, Port: 1, Session: 1, Lane: 2, EndUnixNano: end - i - 1,
+		})))
+	}
+	for _, spi := range []uint32{spi1, spi2} {
+		got, ok := endOf(t, r, spi)
+		require.True(t, ok)
+		assert.Equal(t, end-rounds, got, "the end time of SPI %#x", spi)
+	}
+}
+
+// TestRxEndWrite checks the Writes of an end time: a MODIFY of an RX entry can only make its end
+// time earlier and changes no other field, and a failed Write keeps the end time.
+func TestRxEndWrite(t *testing.T) {
+	const spiEnd = 0x1b1
+	const end = int64(2_000_000_000_000_000_000)
+	rxDir, txDir := dpv1.PspSaDirection_PSP_SA_DIRECTION_RX, dpv1.PspSaDirection_PSP_SA_DIRECTION_TX
+	// modify is a MODIFY of the entry to the end time end-1, with the fields of e that are set.
+	modify := func(e *dpv1.PspSaEntry) *p4.Update {
+		x := &dpv1.PspSaEntry{Direction: rxDir, Spi: spiEnd, Port: 1, Session: 1, Lane: 1, EndUnixNano: end - 1}
+		if e != nil {
+			proto.Merge(x, e)
+		}
+		return keys(p4.Update_MODIFY, x)
+	}
+	cases := []struct {
+		name    string
+		end     int64 // The end time of the INSERT before the case.
+		updates []*p4.Update
+		details []codes.Code // The code of each update of a failed Write.
+		want    int64        // The end time after the Write.
+	}{
+		{name: "an earlier end", end: end, updates: []*p4.Update{modify(nil)}, want: end - 1},
+		{name: "the same end", end: end, updates: []*p4.Update{modify(&dpv1.PspSaEntry{EndUnixNano: end})}, want: end},
+		{name: "an end on an entry with no end", updates: []*p4.Update{modify(nil)}, want: end - 1},
+		{name: "two earlier ends in one Write", end: end, updates: []*p4.Update{modify(nil), modify(&dpv1.PspSaEntry{EndUnixNano: end - 2})}, want: end - 2},
+		{name: "a later end", end: end, updates: []*p4.Update{modify(&dpv1.PspSaEntry{EndUnixNano: end + 1})},
+			details: []codes.Code{codes.InvalidArgument}, want: end},
+		{name: "a later end than the MODIFY before it in the Write", end: end,
+			updates: []*p4.Update{modify(&dpv1.PspSaEntry{EndUnixNano: end - 2}), modify(nil)},
+			details: []codes.Code{codes.Aborted, codes.InvalidArgument}, want: end},
+		{name: "no end after an end", end: end, updates: []*p4.Update{keys(p4.Update_MODIFY, &dpv1.PspSaEntry{Direction: rxDir, Spi: spiEnd, Port: 1, Session: 1, Lane: 1})},
+			details: []codes.Code{codes.InvalidArgument}, want: end},
+		{name: "a MODIFY with a key", end: end, updates: []*p4.Update{modify(&dpv1.PspSaEntry{Key: key(spiEnd)})},
+			details: []codes.Code{codes.InvalidArgument}, want: end},
+		{name: "a MODIFY of the port", end: end, updates: []*p4.Update{modify(&dpv1.PspSaEntry{Port: 2})},
+			details: []codes.Code{codes.InvalidArgument}, want: end},
+		{name: "a MODIFY of the session", end: end, updates: []*p4.Update{modify(&dpv1.PspSaEntry{Session: 2})},
+			details: []codes.Code{codes.InvalidArgument}, want: end},
+		{name: "a MODIFY of the lane", end: end, updates: []*p4.Update{modify(&dpv1.PspSaEntry{Lane: 2})},
+			details: []codes.Code{codes.InvalidArgument}, want: end},
+		{name: "a MODIFY of an SPI with no RX entry", end: end, updates: []*p4.Update{modify(&dpv1.PspSaEntry{Spi: spiEnd + 1})},
+			details: []codes.Code{codes.NotFound}, want: end},
+		{name: "a MODIFY of lane 4 of an SPI with no RX entry", end: end, updates: []*p4.Update{modify(&dpv1.PspSaEntry{Spi: spiEnd + 1, Lane: 4})},
+			details: []codes.Code{codes.InvalidArgument}, want: end},
+		{name: "a MODIFY of the reserved SPI with no end", end: end,
+			updates: []*p4.Update{keys(p4.Update_MODIFY, &dpv1.PspSaEntry{Direction: rxDir})},
+			details: []codes.Code{codes.InvalidArgument}, want: end},
+		{name: "a MODIFY of a TX entry", end: end,
+			updates: []*p4.Update{keys(p4.Update_MODIFY, &dpv1.PspSaEntry{Direction: txDir, Spi: spiA1Out, Port: 1, Session: 1, EndUnixNano: end - 1})},
+			details: []codes.Code{codes.InvalidArgument}, want: end},
+		{name: "a failed Write keeps the end", end: end, updates: []*p4.Update{modify(nil), rx(spiA2In, 2, 1, 0)},
+			details: []codes.Code{codes.Aborted, codes.AlreadyExists}, want: end},
+		{name: "an INSERT with a negative end", end: end, updates: []*p4.Update{rxEnd(p4.Update_INSERT, spiEnd+1, -1)},
+			details: []codes.Code{codes.InvalidArgument}, want: end},
+		{name: "a TX INSERT with an end", end: end,
+			updates: []*p4.Update{keys(p4.Update_INSERT, &dpv1.PspSaEntry{Direction: txDir, Spi: 0x1b2, Key: key(0x1b2), Port: 1, Session: 1, Lane: 1, EndUnixNano: end})},
+			details: []codes.Code{codes.InvalidArgument}, want: end},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRelay(t, rxEnd(p4.Update_INSERT, spiEnd, tc.end))
+			err := write(t.Context(), r, tc.updates...)
+			if tc.details == nil {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+				var got []codes.Code
+				for _, d := range status.Convert(err).Details() {
+					got = append(got, codes.Code(d.(*p4.Error).GetCanonicalCode()))
+				}
+				assert.Equal(t, tc.details, got)
+			}
+			end, ok := endOf(t, r, spiEnd)
+			require.True(t, ok)
+			assert.Equal(t, tc.want, end)
+			assert.Len(t, readKeys(t, r), len(baseKeys(t))+1, "the keys entries")
+		})
 	}
 }

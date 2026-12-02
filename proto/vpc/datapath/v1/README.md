@@ -747,6 +747,15 @@ the key `(direction, spi)`. A TX entry (`PSP_SA_DIRECTION_TX`) has the key
 `(direction, port, session, spi)`. A Read gives an empty `key`, and for an RX
 entry it gives `packets` and `seq`.
 
+An RX entry has an end time, `end_unix_nano`: a positive time, or 0 for no
+end. From that time the data plane refuses the packets of the SPI as if it had
+no entry, also before the control plane deletes the entry. The relay control
+plane always sets it to the expiry of the SA. A key never changes in place, so
+a MODIFY is valid only for an RX entry, with the same port, session and lane,
+no key, and a positive end time that is not later than the current one. The
+data plane refuses each other MODIFY with `INVALID_ARGUMENT`, and a valid
+MODIFY of an SPI with no RX entry with `NOT_FOUND`.
+
 ## Revisions
 
 Agents run on customer hosts for months, and relays change more often, so the

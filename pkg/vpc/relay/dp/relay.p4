@@ -9,7 +9,7 @@ const bit<8> R_NO_CONTEXT = 2;
 const bit<8> R_SOURCE = 3;
 // The Go demux before the pipeline counts its drops at R_DEMUX.
 const bit<8> R_DEMUX = 4;
-// open_psp: no RX keys entry of the SPI.
+// open_psp: no RX keys entry of the SPI, or its end time passed.
 const bit<8> R_UNKNOWN_SPI = 5;
 // check_in: PSP not from addr, prev or a lane.
 const bit<8> R_UNKNOWN_SOURCE = 6;
@@ -196,8 +196,9 @@ extern bit<8> datagram_out(in bit<64> port, in bit<24> vni);
 extern PspSa {
     PspSa(bit<32> size);
     // Opens in place by SPI and moves seq. Sets m.port, m.sa_session, m.spi, m.lane (RX keys entry)
-    // and m.vni (packet). It does not count the packet. It gives 0, R_UNKNOWN_SPI (no RX entry) or
-    // R_OPEN (the version, no sequence number, the AEAD, Next Header or the replay window).
+    // and m.vni (packet). It does not count the packet. It gives 0, R_UNKNOWN_SPI (no RX entry, or
+    // the end time of the entry passed: the time is read once per batch) or R_OPEN (the version, no
+    // sequence number, the AEAD, Next Header or the replay window).
     bit<8> open(in bit<32> spi);
     // Counts a packet in the RX keys entry of spi. check_in calls it after the meters pass, so
     // seq minus packets includes the meter drops (as today's reportRx).

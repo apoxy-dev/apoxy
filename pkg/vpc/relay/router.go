@@ -765,9 +765,9 @@ func (r *Router) answerStats(ask uint64) {
 
 // tick runs the rekeys and the expiry of the key engine, and gives each V the receive counts of
 // its connections. The keys entries of each port go in the pending batch, and the rekey and the
-// expiry go down after their write.
+// expiry go down after their write. A keys delete in the pending batch is not made again.
 func (r *Router) tick(now time.Time) {
-	ticks, rx := r.keys.tick(bg, now)
+	ticks, rx := r.keys.tick(bg, now, keyDeletes(r.pending))
 	for _, kt := range ticks {
 		r.addTables(kt.b, false, func(err error) {
 			if err != nil {

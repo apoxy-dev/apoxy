@@ -22,6 +22,8 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/durationpb"
 
+	"github.com/apoxy-dev/softpsp/engine"
+
 	"github.com/apoxy-dev/apoxy/pkg/vpc/relay"
 	"github.com/apoxy-dev/apoxy/pkg/vpc/relay/dp"
 	"github.com/apoxy-dev/apoxy/pkg/vpc/rpc"
@@ -80,7 +82,7 @@ func (w *writeLog) Write(ctx context.Context, req *p4.WriteRequest) error {
 	start := time.Now()
 	var err error
 	if w.bad != nil && w.bad(req.GetUpdates()) {
-		err = status.Error(codes.InvalidArgument, "the test refuses an update of the batch")
+		err = errRefused
 	} else {
 		err = w.SocketTarget.Write(ctx, req)
 	}
@@ -531,6 +533,131 @@ func TestTableWriteFailedDelete(t *testing.T) {
 	ws := log.with(routeDelete)
 	require.NotEmpty(t, ws)
 	assert.Error(t, ws[0].err)
+}
+
+// errRefused is the error of a Write that bad refuses.
+var errRefused = status.Error(codes.InvalidArgument, "the test refuses an update of the batch")
+
+// refused reports whether err is the error of a Write that bad refused.
+func refused(err error) bool { return err != nil && err.Error() == errRefused.Error() }
+
+// rxDeleteOf matches an update that deletes the RX entry of spi.
+func rxDeleteOf(spi uint32) func(*p4.Update) bool {
+	return func(u *p4.Update) bool {
+		se := &dpv1.PspSaEntry{}
+		return isKeysIn(p4.Update_DELETE, dpv1.PspSaDirection_PSP_SA_DIRECTION_RX)(u) &&
+			u.GetEntity().GetExternEntry().GetEntry().UnmarshalTo(se) == nil && se.GetSpi() == spi
+	}
+}
+
+// keysEntry returns the keys entry of dir and spi in the data plane, or nil.
+func (w *writeLog) keysEntry(t *testing.T, dir dpv1.PspSaDirection, spi uint32) *dpv1.PspSaEntry {
+	t.Helper()
+	x, err := dp.KeysEntry(&dpv1.PspSaEntry{Direction: dir, Spi: spi})
+	require.NoError(t, err)
+	var got *dpv1.PspSaEntry
+	require.NoError(t, w.SocketTarget.Read(t.Context(), &p4.ReadRequest{Entities: []*p4.Entity{{Entity: &p4.Entity_ExternEntry{ExternEntry: x}}}}, func(e *p4.Entity) {
+		got = &dpv1.PspSaEntry{}
+		require.NoError(t, e.GetExternEntry().GetEntry().UnmarshalTo(got))
+	}))
+	return got
+}
+
+// TestTableWriteFailedRxDelete checks a failed Write of the deletes of the keys entries of a
+// connection: a later tick of the key engine deletes the entries, and then a PSP packet of the
+// relay SA drops as an unknown SPI. After a path loss, the connection can change to PSP mode again.
+func TestTableWriteFailedRxDelete(t *testing.T) {
+	const rxDir, txDir = dpv1.PspSaDirection_PSP_SA_DIRECTION_RX, dpv1.PspSaDirection_PSP_SA_DIRECTION_TX
+	cases := []struct {
+		name  string
+		end   func(t *testing.T, e *env, a *agent, sock *net.UDPConn) // It ends the relay SA of a.
+		again bool                                                    // a changes to PSP mode again.
+	}{
+		{name: "a PSP path loss", again: true, end: func(t *testing.T, e *env, a *agent, sock *net.UDPConn) {
+			a.upCheck(e, sock)
+			a.loseCheck(e, sock)
+		}},
+		{name: "the end of the connection", end: func(t *testing.T, _ *env, a *agent, _ *net.UDPConn) {
+			require.NoError(t, a.qc.CloseWithError(0, ""))
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var refuse atomic.Uint32 // The SPI whose RX delete the data plane refuses, or 0.
+			log := &writeLog{bad: func(us []*p4.Update) bool {
+				spi := refuse.Load()
+				return spi != 0 && slices.ContainsFunc(us, rxDeleteOf(spi))
+			}}
+			// The deletes of a tick wait 3 s for the mark, so two more ticks come while they wait.
+			e := newEnvWith(t, envOpts{interval: new(3 * time.Second), writes: log})
+			a := e.dial(t, "agent-a")
+			a.open(dpv1.Mode_MODE_PSP)
+			resA := a.attach()
+			b := e.dial(t, "agent-b")
+			b.open(dpv1.Mode_MODE_QUIC)
+			resB := b.attach()
+			sock := pspSocket(t)
+			t0 := time.Now()
+			a.toPSP(e, sock, 1)
+			t1 := time.Now()
+			spi := a.txSPI
+
+			// The RX entry ends when the relay SA expires.
+			se := log.keysEntry(t, rxDir, spi)
+			require.NotNil(t, se)
+			assert.WithinRange(t, time.Unix(0, se.GetEndUnixNano()), t0.Add(engine.DefaultLifetime), t1.Add(engine.DefaultLifetime))
+			p := packet(addr(t, resA), addr(t, resB), 100)
+			a.sendPSP(e, sock, p)
+			require.Equal(t, p, b.recvFrame(wait))
+
+			refuse.Store(spi)
+			th := time.Now()
+			tc.end(t, e, a, sock)
+			failed := log.firstAfter(t, th, rxDeleteOf(spi))
+			require.Error(t, failed.err)
+			require.NotNil(t, log.keysEntry(t, rxDir, spi), "the RX entry stays after the failed delete")
+			require.NotNil(t, log.keysEntry(t, txDir, a.rxSPI), "the TX entry stays after the failed delete")
+			// The refusal ends in the Read of the next tick, after the root wrote each change alone.
+			hold := newReadHold(failed.end)
+			t.Cleanup(hold.free)
+			log.hold.Store(hold)
+			select {
+			case <-hold.held:
+			case <-time.After(wait):
+				t.Fatal("no tick of the key engine after the failed delete")
+			}
+			refuse.Store(0)
+			hold.free()
+
+			var fixed loggedWrite
+			require.Eventually(t, func() bool {
+				for _, w := range log.with(rxDeleteOf(spi)) {
+					if w.start.After(failed.end) && !refused(w.err) {
+						fixed = w
+						return true
+					}
+				}
+				return false
+			}, wait, 50*time.Millisecond, "no Write of the RX delete after the failed one")
+			require.NoError(t, fixed.err, "the first Write of the RX delete that the test did not refuse")
+			assert.Equal(t, 1, fixed.count(rxDeleteOf(spi)), "RX deletes in the Write")
+			assert.Nil(t, log.keysEntry(t, rxDir, spi), "the RX entry after the tick")
+			assert.Nil(t, log.keysEntry(t, txDir, a.rxSPI), "the TX entry after the tick")
+
+			drops := e.drops(t, "unknown_spi")
+			a.sendPSP(e, sock, packet(addr(t, resA), addr(t, resB), 100))
+			b.noFrame(500 * time.Millisecond)
+			assert.Eventually(t, func() bool { return e.drops(t, "unknown_spi") > drops }, wait, 20*time.Millisecond, "the packet of the SPI drops as an unknown SPI")
+			if !tc.again {
+				return
+			}
+			// The new TX entry has the agent SPI of the old one.
+			a.toPSP(e, sock, 2)
+			p = packet(addr(t, resA), addr(t, resB), 100)
+			a.sendPSP(e, sock, p)
+			assert.Equal(t, p, b.recvFrame(wait))
+		})
+	}
 }
 
 // TestTableWriteChain checks the events that a waiting chain needs: the root writes each step of

@@ -5,6 +5,7 @@ package dp
 import (
 	"bytes"
 	"slices"
+	"time"
 
 	p4 "github.com/p4lang/p4runtime/go/p4/v1"
 	"google.golang.org/grpc/codes"
@@ -22,6 +23,8 @@ type part struct {
 	p  *Pipeline
 	st *state
 	tx *TxBatch
+	// now is the time of the part in Unix nanoseconds, for the end times of the RX entries.
+	now int64
 }
 
 // packet is one packet of a part: the pass of the generated pipeline, and the open op of Open.
@@ -42,7 +45,7 @@ func (p *Pipeline) Receive(rx []RxPacket, tx *TxBatch) {
 	for len(rx) > 0 {
 		n := min(len(rx), rxBatch)
 		p.mu.RLock()
-		x := part{p: p, st: p.cur, tx: tx}
+		x := part{p: p, st: p.cur, tx: tx, now: time.Now().UnixNano()}
 		// reset leaves the packets zero: no header is valid.
 		tx.pkts = slices.Grow(tx.pkts[:0], n)[:n]
 		for i, r := range rx[:n] {

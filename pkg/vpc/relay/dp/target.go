@@ -282,6 +282,9 @@ func (p *Pipeline) Write(ctx context.Context, req *p4.WriteRequest) error {
 		v.c.packets.Store(v.packets)
 		v.c.bytes.Store(v.bytes)
 	}
+	for sa, end := range c.ends {
+		sa.end = end
+	}
 	p.mu.Unlock()
 	return nil
 }

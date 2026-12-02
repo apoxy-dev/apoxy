@@ -50,7 +50,8 @@ type portKeys struct {
 	tx      *keys.TxPeer
 	mtu     int
 	session uint64
-	// rxSPIs has the SPIs of the RX entries in the data plane.
+	// rxSPIs has the SPIs of the RX entries that the port must have in the data plane. Each tick
+	// deletes the other RX entries that the data plane has.
 	rxSPIs map[uint32]struct{}
 	// txSPIs has the SPI of the TX entry of each lane in the data plane, or 0.
 	txSPIs [dpLanes]uint32
@@ -120,7 +121,7 @@ func (k *keyEngine) offer(port uint64, vni uint32, mtu int, tx keys.Request, now
 		return b, keys.Request{}, refused, false, nil, nil
 	}
 	var nb batch
-	if err = k.addRx(&nb, port, pk, req.SAs); err == nil {
+	if err = k.addRx(&nb, port, pk, req.SAs, now); err == nil {
 		err = k.syncTx(&nb, port, pk, tx.SAs)
 	}
 	if err != nil {
@@ -189,7 +190,7 @@ func (k *keyEngine) trunkOffer(port, session uint64, now time.Time) (batch, keys
 	if err != nil {
 		return b, keys.Request{}, rpc.Errorf(rpc.Unavailable, "relay SAs: %v", err)
 	}
-	if err := k.rxUpdates(&b, port, pk, req.SAs, nil); err != nil {
+	if err := k.rxUpdates(&b, port, pk, req.SAs, nil, now); err != nil {
 		return b, keys.Request{}, err
 	}
 	return b, req, nil
@@ -207,7 +208,7 @@ func (k *keyEngine) trunkRefused(port, session uint64, spis []uint32, now time.T
 		return nil, keys.Request{}, rpc.Errorf(rpc.Unavailable, "relay SAs: %v", err)
 	}
 	var b batch
-	if err := k.rxUpdates(&b, port, pk, req.SAs, spis); err != nil {
+	if err := k.rxUpdates(&b, port, pk, req.SAs, spis, now); err != nil {
 		return nil, keys.Request{}, err
 	}
 	return b, req, nil
@@ -215,7 +216,7 @@ func (k *keyEngine) trunkRefused(port, session uint64, spis []uint32, now time.T
 
 // rxUpdates adds to b the RX entries of the new SAs sas of port, and the deletes of the entries of
 // the SPIs in gone that the engine deleted. With an error, b is as before.
-func (k *keyEngine) rxUpdates(b *batch, port uint64, pk *portKeys, sas []keys.SA, gone []uint32) error {
+func (k *keyEngine) rxUpdates(b *batch, port uint64, pk *portKeys, sas []keys.SA, gone []uint32, now time.Time) error {
 	var nb batch
 	for _, spi := range gone {
 		if _, held := pk.rxSPIs[spi]; !held {
@@ -229,7 +230,7 @@ func (k *keyEngine) rxUpdates(b *batch, port uint64, pk *portKeys, sas []keys.SA
 		}
 		delete(pk.rxSPIs, spi)
 	}
-	if err := k.addRx(&nb, port, pk, sas); err != nil {
+	if err := k.addRx(&nb, port, pk, sas, now); err != nil {
 		return rpc.Errorf(rpc.Unavailable, "failed to write keys entries: %v", err)
 	}
 	*b = append(*b, nb...)
@@ -288,12 +289,13 @@ func (k *keyEngine) close(port uint64) (batch, error) {
 	return b, nil
 }
 
-// addRx adds the RX entries of the new relay SAs of port to b.
-func (k *keyEngine) addRx(b *batch, port uint64, pk *portKeys, sas []keys.SA) error {
+// addRx adds the RX entries of the new relay SAs of port to b. The engine made the SAs at now, and
+// each entry ends when its SA expires.
+func (k *keyEngine) addRx(b *batch, port uint64, pk *portKeys, sas []keys.SA, now time.Time) error {
 	for _, sa := range sas {
 		if err := b.keys(p4.Update_INSERT, &dpv1.PspSaEntry{
 			Direction: dpv1.PspSaDirection_PSP_SA_DIRECTION_RX, Spi: sa.SPI, Key: sa.Key,
-			Port: port, Session: pk.session, Lane: uint32(sa.Lane),
+			Port: port, Session: pk.session, Lane: uint32(sa.Lane), EndUnixNano: now.Add(sa.ExpiresIn).UnixNano(),
 		}); err != nil {
 			return err
 		}
@@ -355,18 +357,70 @@ type rxValue struct {
 	packets uint64 // The sum of the packets of sas.
 }
 
-// readRx returns the RX keys entries of the data plane, with their counts.
-func readRx(ctx context.Context, t dp.Target) ([]*dpv1.PspSaEntry, error) {
+// readKeys returns the keys entries of the data plane, with the counts of the RX entries.
+func readKeys(ctx context.Context, t dp.Target) ([]*dpv1.PspSaEntry, error) {
 	var out []*dpv1.PspSaEntry
 	err := t.Read(ctx, &p4.ReadRequest{Entities: []*p4.Entity{{Entity: &p4.Entity_ExternEntry{ExternEntry: &p4.ExternEntry{
 		ExternTypeId: dp.ExternPspSa, ExternId: dp.ExternKeys,
 	}}}}}, func(e *p4.Entity) {
 		se := &dpv1.PspSaEntry{}
-		if e.GetExternEntry().GetEntry().UnmarshalTo(se) == nil && se.GetDirection() == dpv1.PspSaDirection_PSP_SA_DIRECTION_RX {
+		if e.GetExternEntry().GetEntry().UnmarshalTo(se) == nil {
 			out = append(out, se)
 		}
 	})
 	return out, err
+}
+
+// keyRef is the key of a keys entry: the direction and the SPI, and for a TX entry also the port
+// session.
+type keyRef struct {
+	dir           dpv1.PspSaDirection
+	spi           uint32
+	port, session uint64
+}
+
+func refOf(se *dpv1.PspSaEntry) keyRef {
+	if se.GetDirection() == dpv1.PspSaDirection_PSP_SA_DIRECTION_RX {
+		return keyRef{dir: se.GetDirection(), spi: se.GetSpi()}
+	}
+	return keyRef{se.GetDirection(), se.GetSpi(), se.GetPort(), se.GetSession()}
+}
+
+// keyDeletes returns the keys entries that the deletes in evs delete. evs are the table changes
+// that wait for their write.
+func keyDeletes(evs []tablesEvent) map[keyRef]struct{} {
+	var out map[keyRef]struct{}
+	for _, ev := range evs {
+		for _, u := range ev.b {
+			x := u.GetEntity().GetExternEntry()
+			if u.GetType() != p4.Update_DELETE || x == nil {
+				continue
+			}
+			se := &dpv1.PspSaEntry{}
+			if x.GetEntry().UnmarshalTo(se) == nil {
+				if out == nil {
+					out = map[keyRef]struct{}{}
+				}
+				out[refOf(se)] = struct{}{}
+			}
+		}
+	}
+	return out
+}
+
+// holds reports whether the keys entry se of the data plane is one that the engine has. An RX
+// entry is in rxSPIs of its port session, which after the Read of a tick has only SAs of the table.
+// For a TX entry, the engine has its port session: syncTx changes the TX entries of a port session.
+func (k *keyEngine) holds(se *dpv1.PspSaEntry) bool {
+	pk := k.ports[se.GetPort()]
+	if pk == nil || pk.session != se.GetSession() {
+		return false
+	}
+	if se.GetDirection() == dpv1.PspSaDirection_PSP_SA_DIRECTION_TX {
+		return true
+	}
+	_, ok := pk.rxSPIs[se.GetSpi()]
+	return ok
 }
 
 // keyTick is the result of a tick for one port: the changes of its keys entries, its rekey or nil,
@@ -381,15 +435,20 @@ type keyTick struct {
 
 // tick runs the rekeys and the expiry of the engine, and returns the changes that make the keys
 // entries the same. It reads the counts of each RX entry: a relay SA rekeys after 3/4 of its packet
-// limit too. It returns the result of each port with a change, and the receive counts of each port.
-// A LoadTarget also gets a sample of the receive rates, for the placement of new sessions.
-func (k *keyEngine) tick(ctx context.Context, now time.Time) ([]keyTick, map[uint64]*rxValue) {
+// limit too. It deletes each RX entry of the data plane that the engine does not have, and the TX
+// entries of the port sessions that it does not have, also after a failed delete, but not the
+// entries in deleting, whose deletes wait for their write. These
+// deletes go in their own result, so that they do not fail with a rekey. It returns the results of
+// the ports with a change, and the receive counts of each port. A LoadTarget also gets a sample of
+// the receive rates, for the placement of new sessions.
+func (k *keyEngine) tick(ctx context.Context, now time.Time, deleting map[keyRef]struct{}) ([]keyTick, map[uint64]*rxValue) {
 	if lt, ok := k.t.(LoadTarget); ok {
 		lt.SampleLoad(now)
 	}
-	entries, err := readRx(ctx, k.t)
-	if err != nil {
-		slog.Warn("Failed to read keys entries", "error", err)
+	entries, rerr := readKeys(ctx, k.t)
+	if rerr != nil {
+		slog.Warn("Failed to read keys entries", "error", rerr)
+		entries = nil
 	}
 	ups, err := k.recv.Tick(now)
 	if err != nil {
@@ -401,6 +460,13 @@ func (k *keyEngine) tick(ctx context.Context, now time.Time) ([]keyTick, map[uin
 		if pk.rx != nil {
 			byPeer[pk.rx] = port
 		}
+		// The engine deleted the RX SAs whose time ended, also the old SAs of a rekey. After a failed
+		// Read they stay in rxSPIs, so that a close still deletes their entries.
+		for spi := range pk.rxSPIs {
+			if _, ok := k.table.Stats(spi); !ok && rerr == nil {
+				delete(pk.rxSPIs, spi)
+			}
+		}
 	}
 	rekeyed := map[uint64]keys.Request{}
 	for _, u := range ups {
@@ -409,9 +475,14 @@ func (k *keyEngine) tick(ctx context.Context, now time.Time) ([]keyTick, map[uin
 		}
 	}
 	rx := map[uint64]*rxValue{}
+	// gone has the keys entries to delete, by port.
+	gone := map[uint64][]*dpv1.PspSaEntry{}
 	for _, se := range entries {
+		if _, ok := deleting[refOf(se)]; !ok && !k.holds(se) {
+			gone[se.GetPort()] = append(gone[se.GetPort()], se)
+		}
 		pk := k.ports[se.GetPort()]
-		if pk == nil {
+		if pk == nil || se.GetDirection() != dpv1.PspSaDirection_PSP_SA_DIRECTION_RX {
 			continue
 		}
 		v := rx[se.GetPort()]
@@ -435,14 +506,7 @@ func (k *keyEngine) tick(ctx context.Context, now time.Time) ([]keyTick, map[uin
 		had := pk.txSPIs[0]
 		req, due := rekeyed[port]
 		if due {
-			err = k.addRx(&b, port, pk, req.SAs)
-		}
-		// The engine deleted the RX SAs whose time ended, also the old SAs of a rekey.
-		for spi := range pk.rxSPIs {
-			if _, ok := k.table.Stats(spi); !ok && err == nil {
-				err = b.keys(p4.Update_DELETE, &dpv1.PspSaEntry{Direction: dpv1.PspSaDirection_PSP_SA_DIRECTION_RX, Spi: spi})
-				delete(pk.rxSPIs, spi)
-			}
+			err = k.addRx(&b, port, pk, req.SAs, now)
 		}
 		if err == nil {
 			err = k.syncTx(&b, port, pk, nil)
@@ -458,6 +522,22 @@ func (k *keyEngine) tick(ctx context.Context, now time.Time) ([]keyTick, map[uin
 		if len(b) > 0 || kt.rekey != nil || kt.expired {
 			out = append(out, kt)
 		}
+	}
+	for port, ses := range gone {
+		var b batch
+		var err error
+		for _, se := range ses {
+			if err = b.keys(p4.Update_DELETE, &dpv1.PspSaEntry{
+				Direction: se.GetDirection(), Spi: se.GetSpi(), Port: se.GetPort(), Session: se.GetSession(),
+			}); err != nil {
+				break
+			}
+		}
+		if err != nil {
+			slog.Warn("Failed to write keys entries", "port", port, "error", err)
+			continue
+		}
+		out = append(out, keyTick{port: port, session: ses[0].GetSession(), b: b})
 	}
 	return out, rx
 }

@@ -33,6 +33,9 @@ type rxSA struct {
 	lane          uint8
 	version       psp.Version
 	key           AEADKey
+	// end is the end time in Unix nanoseconds, or 0 for no end. Only the swap of a Write changes
+	// it, with the write lock held.
+	end int64
 
 	mu      sync.Mutex
 	window  replay.Window
@@ -93,14 +96,14 @@ func newKey(a AEAD, key []byte) (AEADKey, psp.Version, error) {
 
 var _ PspSa = (*part)(nil)
 
-// Open is the first half of keys.open, in parse. With the RX entry of spi, and the version of the
-// entry and a sequence number in the packet, it adds one open op of the packet to the batch and
-// gives 0. Else it gives the drop reason. It sets the port, session, SPI and lane of the RX entry
-// and the VNI of the packet in m.
+// Open is the first half of keys.open, in parse. With the RX entry of spi before its end time, and
+// the version of the entry and a sequence number in the packet, it adds one open op of the packet
+// to the batch and gives 0. Else it gives the drop reason. It sets the port, session, SPI and lane
+// of the RX entry and the VNI of the packet in m.
 func (x *part) Open(pkt *packet, spi uint32, m *meta) uint8 {
 	sa := x.st.rx[spi]
 	switch {
-	case sa == nil:
+	case sa == nil || sa.ended(x.now):
 		return ReasonUnknownSPI
 	case psp.Version(pkt.h.psp.version) != sa.version || pkt.h.vc.flags&psp.FlagSeq == 0:
 		return ReasonOpen
@@ -111,6 +114,9 @@ func (x *part) Open(pkt *packet, spi uint32, m *meta) uint8 {
 	m.port, m.saSession, m.spi, m.lane, m.vni = sa.port, sa.session, sa.spi, sa.lane, pkt.h.vc.vni
 	return 0
 }
+
+// ended reports whether the end time of sa is at or before now, in Unix nanoseconds.
+func (sa *rxSA) ended(now int64) bool { return sa.end != 0 && now >= sa.end }
 
 // Opened is the second half of keys.open, in apply in RX order, after the AEAD: the result of the
 // open op, Next Header and the replay window. Then the packet after the PSP header is the payload.
@@ -172,7 +178,7 @@ func (sa *txSA) put(dst []byte, nh uint8, vni uint32) error {
 }
 
 // writeKeys applies one update of the keys extern to the copy, with the keys of a. A key is never
-// changed in place, so MODIFY is not valid.
+// changed in place: a MODIFY can only make the end time of an RX entry earlier.
 func (c *change) writeKeys(typ p4.Update_Type, ee *p4.ExternEntry, a AEAD) error {
 	if ee.GetExternTypeId() != ExternPspSa || ee.GetExternId() != ExternKeys {
 		return status.Errorf(codes.NotFound, "unknown extern %#x instance %#x", ee.GetExternTypeId(), ee.GetExternId())
@@ -186,13 +192,17 @@ func (c *change) writeKeys(typ p4.Update_Type, ee *p4.ExternEntry, a AEAD) error
 	}
 	switch {
 	case typ == p4.Update_MODIFY:
-		return status.Error(codes.InvalidArgument, "a key is never changed in place: delete it and insert a new SPI")
+		return c.modifyEnd(e)
 	case typ != p4.Update_INSERT && typ != p4.Update_DELETE:
 		return status.Error(codes.InvalidArgument, "the update has no type")
 	case psp.ReservedSPI(e.GetSpi()):
 		return status.Errorf(codes.InvalidArgument, "SPI %#x is reserved", e.GetSpi())
 	case typ == p4.Update_INSERT && e.GetLane() >= lanes:
 		return status.Errorf(codes.InvalidArgument, "lane %d is not 0 to %d", e.GetLane(), lanes-1)
+	case typ == p4.Update_INSERT && e.GetEndUnixNano() < 0:
+		return status.Errorf(codes.InvalidArgument, "the end time %d is negative", e.GetEndUnixNano())
+	case typ == p4.Update_INSERT && e.GetEndUnixNano() != 0 && e.GetDirection() != dpv1.PspSaDirection_PSP_SA_DIRECTION_RX:
+		return status.Error(codes.InvalidArgument, "only an RX entry has an end time")
 	}
 	var key AEADKey
 	var version psp.Version
@@ -218,7 +228,7 @@ func (c *change) writeKeys(typ p4.Update_Type, ee *p4.ExternEntry, a AEAD) error
 		}
 		own(&st.rx, &c.rx)[e.GetSpi()] = &rxSA{
 			spi: e.GetSpi(), port: e.GetPort(), session: e.GetSession(), lane: uint8(e.GetLane()),
-			version: version, key: key,
+			version: version, key: key, end: e.GetEndUnixNano(),
 		}
 		return nil
 	case dpv1.PspSaDirection_PSP_SA_DIRECTION_TX:
@@ -250,6 +260,41 @@ func (c *change) writeKeys(typ p4.Update_Type, ee *p4.ExternEntry, a AEAD) error
 		return nil
 	}
 	return status.Errorf(codes.InvalidArgument, "unknown direction %d", e.GetDirection())
+}
+
+// modifyEnd applies a MODIFY of the keys extern: it sets an earlier end time of an RX entry at the
+// swap. The other fields must be as in the entry, with no key.
+func (c *change) modifyEnd(e *dpv1.PspSaEntry) error {
+	next := e.GetEndUnixNano()
+	switch {
+	case e.GetDirection() != dpv1.PspSaDirection_PSP_SA_DIRECTION_RX || len(e.GetKey()) != 0:
+		return status.Error(codes.InvalidArgument, "a key is never changed in place: delete it and insert a new SPI")
+	case psp.ReservedSPI(e.GetSpi()):
+		return status.Errorf(codes.InvalidArgument, "SPI %#x is reserved", e.GetSpi())
+	case next <= 0:
+		return status.Errorf(codes.InvalidArgument, "a MODIFY of an RX entry needs an end time, not %d", next)
+	case e.GetLane() >= lanes:
+		return status.Errorf(codes.InvalidArgument, "lane %d is not 0 to %d", e.GetLane(), lanes-1)
+	}
+	sa := c.st.rx[e.GetSpi()]
+	if sa == nil {
+		return status.Errorf(codes.NotFound, "no RX entry for SPI %#x", e.GetSpi())
+	}
+	if e.GetPort() != sa.port || e.GetSession() != sa.session || e.GetLane() != uint32(sa.lane) {
+		return status.Error(codes.InvalidArgument, "a MODIFY of an RX entry changes only its end time: delete it and insert a new SPI")
+	}
+	end, ok := c.ends[sa]
+	if !ok {
+		end = sa.end
+	}
+	if end != 0 && next > end {
+		return status.Errorf(codes.InvalidArgument, "the end time of SPI %#x can only move earlier, from %d to %d", e.GetSpi(), end, next)
+	}
+	if c.ends == nil {
+		c.ends = map[*rxSA]int64{}
+	}
+	c.ends[sa] = e.GetEndUnixNano()
+	return nil
 }
 
 // ownLanes returns the TX lanes of k to change. At the first change it copies them, or makes new
@@ -301,7 +346,7 @@ func (s *state) readKeys(ee *p4.ExternEntry, out *[]*p4.Entity) error {
 	for _, sa := range s.rx {
 		if err := add(&dpv1.PspSaEntry{
 			Direction: dpv1.PspSaDirection_PSP_SA_DIRECTION_RX, Spi: sa.spi, Port: sa.port, Session: sa.session,
-			Lane: uint32(sa.lane), Packets: sa.packets.Load(), Seq: sa.seq.Load(),
+			Lane: uint32(sa.lane), Packets: sa.packets.Load(), Seq: sa.seq.Load(), EndUnixNano: sa.end,
 		}); err != nil {
 			return err
 		}
