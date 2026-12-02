@@ -97,15 +97,16 @@ func (r *rxReader) retire(p *rxPipe) {
 // rxSet is the packets of one read. The first n slots hold packets: PSP packets of a socket, or
 // data frames of the relay session of link.
 type rxSet struct {
-	slots  [][]byte
-	from   []netip.AddrPort // The outer source of each slot. One read has packets of many sources.
-	n      int
-	link   *Link        // The link of the relay session, or nil for PSP packets. Nil in a free set.
-	res    []openResult // The result of Open for each slot.
-	takes  int          // The slots for the take-out.
-	out    []rxPacket   // The packets for the netstack, in slot order. The first nout are set.
-	nout   int
-	opened chan struct{} // Gets one token when an open worker finished the set.
+	slots   [][]byte
+	from    []netip.AddrPort // The outer source of each slot. One read has packets of many sources.
+	n       int
+	link    *Link        // The link of the relay session, or nil for PSP packets. Nil in a free set.
+	res     []openResult // The result of Open for each slot.
+	takes   int          // The slots for the take-out.
+	counted int          // The dropped slots that the open worker counted.
+	out     []rxPacket   // The packets for the netstack, in slot order. The first nout are set.
+	nout    int
+	opened  chan struct{} // Gets one token when an open worker finished the set.
 }
 
 // openResult is the result of Open for one slot. ok is false when Open failed, and for a packet
@@ -268,7 +269,7 @@ func (p *rxPipe) openSet(s *rxSet) {
 	b := p.d.b
 	quic := b.quicPath()
 	take := b.takeOut.Load() != nil
-	s.takes = 0
+	s.takes, s.counted = 0, 0
 	for i, pkt := range s.slots[:s.n] {
 		var inner []byte
 		var o engine.Opened
@@ -280,6 +281,11 @@ func (p *rxPipe) openSet(s *rxSet) {
 		}
 		if err != nil {
 			s.res[i] = openResult{}
+			continue
+		}
+		if b.denied(inner, o, s.link) {
+			s.res[i] = openResult{}
+			s.counted++
 			continue
 		}
 		if take && b.takes(inner) {
@@ -306,7 +312,7 @@ func (p *rxPipe) run() {
 				p.stop(s)
 				return
 			}
-			drops, next := s.n, 0
+			drops, next := s.n-s.counted, 0
 			for _, r := range s.out[:s.nout] {
 				// The packets go to the replay window in slot order.
 				if s.takes > 0 {
@@ -329,7 +335,7 @@ func (p *rxPipe) run() {
 			}
 			// A free set must hold no packet buffer, because release drops all it holds.
 			clear(s.out[:s.nout])
-			s.n, s.nout, s.takes, s.link = 0, 0, 0, nil
+			s.n, s.nout, s.takes, s.counted, s.link = 0, 0, 0, 0, nil
 			p.free <- s
 			// When more sets wait, their packets go in the same inject batches.
 			if len(p.full) == 0 {
@@ -422,8 +428,8 @@ func (p *rxPipe) release(s *rxSet) {
 		r.pkb.DecRef()
 	}
 	clear(s.out[:s.nout])
-	p.d.b.stats.rxDrops.Add(uint64(s.n))
-	s.n, s.nout, s.takes, s.link = 0, 0, 0, nil
+	p.d.b.stats.rxDrops.Add(uint64(s.n - s.counted))
+	s.n, s.nout, s.takes, s.counted, s.link = 0, 0, 0, 0, nil
 	p.free <- s
 }
 

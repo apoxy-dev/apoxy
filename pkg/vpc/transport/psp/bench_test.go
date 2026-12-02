@@ -156,6 +156,7 @@ func BenchmarkTakeOut(b *testing.B) {
 				for _, n := range []*node{x, y} {
 					require.NoError(b, n.b.AddRoute(netip.MustParsePrefix("::/0"), n.peer))
 				}
+				require.NoError(b, y.l.AddSource(ownB[0]))
 				if kind != "data/take-out=off" {
 					y.b.SetOwn(ownB)
 					y.b.SetTakeOut(func([]byte, Source) {})

@@ -59,6 +59,12 @@ func (s *rxSink) packets() [][]byte {
 // useDriver gives n a new driver of kind k, and returns it and its sink.
 func useDriver(t *testing.T, n *node, k rxKind) (*driver, *rxSink) {
 	t.Helper()
+	return useDriverWith(t, n, k, 2)
+}
+
+// useDriverWith is useDriver with workers inject workers for a netstack.
+func useDriverWith(t *testing.T, n *node, k rxKind, workers int) (*driver, *rxSink) {
+	t.Helper()
 	if k == tunKind {
 		dev := newFakeTun(256)
 		_, err := n.b.Tun(dev)
@@ -75,7 +81,7 @@ func useDriver(t *testing.T, n *node, k rxKind) (*driver, *rxSink) {
 	if k == noPipeKind {
 		opens = noPipe
 	}
-	return useNetstack(t, n, ep, 2, opens), &rxSink{r: r}
+	return useNetstack(t, n, ep, workers, opens), &rxSink{r: r}
 }
 
 // counted returns the receive packets of st that have a result: injected or dropped.
@@ -414,6 +420,7 @@ func TestCloseCountsReads(t *testing.T) {
 				c := &node{tr: b.tr, b: nb, v4: b.v4, v6: b.v6, other: a}
 				c.l, err = nb.AddLink()
 				require.NoError(t, err)
+				require.NoError(t, c.l.AddSource(netip.PrefixFrom(c.v4, 32)))
 				c.peer, err = c.l.AddRelay(addrOf(a.tr))
 				require.NoError(t, err)
 				require.NoError(t, nb.AddRoute(netip.PrefixFrom(a.v4, 32), c.peer))

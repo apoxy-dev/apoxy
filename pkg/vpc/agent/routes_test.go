@@ -6,15 +6,19 @@ import (
 	"context"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/quic-go/quic-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/apoxy-dev/apoxy/pkg/vpc/identity"
+	"github.com/apoxy-dev/apoxy/pkg/vpc/transport/psp"
 	dp "github.com/apoxy-dev/apoxy/proto/vpc/datapath/v1"
 )
 
@@ -134,6 +138,166 @@ func TestRoutable(t *testing.T) {
 		t.Run(tc.prefix, func(t *testing.T) {
 			assert.Equal(t, tc.want, Routable(netip.MustParsePrefix(tc.prefix), tc.vpc))
 		})
+	}
+}
+
+// TestAcceptedRoutes checks the routes that the agent takes packets for: the routes that the relay
+// accepted, and the routes with no answer that the relay rules accept.
+func TestAcceptedRoutes(t *testing.T) {
+	// The relay checks the VPC network of each address, also after an IPv4 address.
+	addrs := []netip.Prefix{netip.MustParsePrefix("10.0.0.1/32"), netip.MustParsePrefix("fd61:706f:7879:12:3456:7800::/96")}
+	accepted := &dp.RouteStatus{Result: dp.RouteResult_ROUTE_RESULT_ACCEPTED}
+	refused := &dp.RouteStatus{Result: dp.RouteResult_ROUTE_RESULT_OVERLAPS_VPC}
+	cases := []struct {
+		name    string
+		route   string
+		answers []*dp.RouteStatus
+		want    bool
+	}{
+		{"accepted", "fd99::/64", []*dp.RouteStatus{accepted}, true},
+		{"refused", "fd99::/64", []*dp.RouteStatus{refused}, false},
+		{"accepted default route", "::/0", []*dp.RouteStatus{accepted}, false},
+		{"accepted route in the VPC", "fd61:706f:7879:12:3456:7900::/96", []*dp.RouteStatus{accepted}, false},
+		{"no answer", "fd99::/64", nil, true},
+		{"no answer, link-local", "fe80::/64", nil, true},
+		{"no answer, default route", "::/0", nil, false},
+		{"no answer, 4-in-6", "::ffff:10.9.0.0/112", nil, false},
+		{"no answer, 4-in-6 address that the mask removes", "::ffff:192.0.2.1/95", nil, true},
+		{"no answer, in the VPC", "fd61:706f:7879:12:3456:7900::/96", nil, false},
+		{"no answer, has the VPC", "fd61:706f:7879::/48", nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var want []netip.Prefix
+			if tc.want {
+				want = []netip.Prefix{netip.MustParsePrefix(tc.route).Masked()}
+			}
+			assert.Equal(t, want, acceptedRoutes([]string{tc.route}, tc.answers, addrs))
+		})
+	}
+	t.Run("answers in the order of the routes", func(t *testing.T) {
+		got := acceptedRoutes([]string{"fd99::/64", "fd9a::/64", "fd9b::/64"}, []*dp.RouteStatus{accepted, refused}, addrs)
+		assert.Equal(t, pfx("fd99::/64", "fd9b::/64"), got)
+	})
+}
+
+// TestExportedRoutes checks that the binding of an agent takes the packets to the IPv6 routes of
+// its live attachments, and stops when an attachment detaches.
+func TestExportedRoutes(t *testing.T) {
+	w := newWorld(t)
+	r := w.relay(t, "relay-1")
+	baseRoute, extraRoute := netip.MustParsePrefix("fd97::/64"), netip.MustParsePrefix("fd98::/64")
+	a := w.agent(t, "a", r, agentOptions{routes: []netip.Prefix{baseRoute, netip.MustParsePrefix("10.9.0.0/16")}})
+	ea := a.attached(t)
+	b := a.binding()
+	takes := func(addr string) bool { return b.Accepts(netip.MustParseAddr(addr)) }
+	// The root gives the binding the routes before the callbacks and the replies.
+	assert.True(t, takes("fd97::1"), "the route of Config")
+	assert.True(t, b.Accepts(ea.addr), "the overlay address")
+	assert.False(t, takes("10.9.0.1"), "an IPv4 route")
+	assert.False(t, takes("fd98::1"), "a route of no attachment")
+
+	attach(t, a, "a-2", extraRoute)
+	assert.True(t, takes("fd98::1"), "the route of the extra attachment when Attach returns")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	require.NoError(t, a.a.Detach(ctx, "a-2"))
+	assert.False(t, takes("fd98::1"), "the route of the attachment when Detach returns")
+	assert.True(t, takes("fd97::1"), "the route of Config stays")
+}
+
+// TestExportedSync checks that the root handlers give the binding the routes of the live sessions
+// before they return: at the reply of an Attach with no OnAttachment, and at the end of a session.
+func TestExportedSync(t *testing.T) {
+	shared, only1, extra := netip.MustParsePrefix("fd97::/64"), netip.MustParsePrefix("fd96::/64"), netip.MustParsePrefix("fd98::/64")
+	b := testBinding(t)
+	takes := func(p netip.Prefix) bool { return b.Accepts(p.Addr().Next()) }
+	r := &root{a: New(Config{}), b: b, specs: map[string]*AttachmentSpec{}, attaches: map[*AttachmentSpec]*attachReq{}}
+	newHome := func(exported ...netip.Prefix) *home {
+		h := &home{s: &session{}, st: sessState{attached: true, exported: exported}, unwatch: func() {},
+			held: map[string]heldX{}, pending: map[string]*AttachmentSpec{}}
+		r.homes = append(r.homes, h)
+		return h
+	}
+	h1, h2 := newHome(shared, only1), newHome(shared)
+	r.syncExported()
+	require.True(t, takes(only1))
+
+	// h1 answers the Attach. h2 has the attachX, so the handler sends no other.
+	spec := &AttachmentSpec{Name: "a-2"}
+	r.specs[spec.Name] = spec
+	h1.pending[spec.Name], h2.pending[spec.Name] = spec, spec
+	synctest.Test(t, func(t *testing.T) {
+		q := &attachReq{spec: spec, reply: make(chan attachReply), wait: map[*session]bool{h1.s: true},
+			rank: map[*session]uint32{}, ok: map[*session]Attachment{}}
+		r.attaches[spec] = q
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			r.attached(attachedX{s: h1.s, spec: spec, exported: []netip.Prefix{extra}})
+		}()
+		// The handler waits on the send of the reply.
+		synctest.Wait()
+		assert.True(t, takes(extra), "the route of the attachment at the reply")
+		require.NoError(t, (<-q.reply).err)
+		<-done
+	})
+
+	// At the end of Run, the root does not dial again after a session ends.
+	r.ending = true
+	r.sessEnded(sessEnded{s: h1.s})
+	assert.False(t, takes(only1), "a route of only the session that ended")
+	assert.False(t, takes(extra), "the attachment of the session that ended")
+	assert.True(t, takes(shared), "a route that the other session has")
+	r.sessEnded(sessEnded{s: h2.s})
+	assert.False(t, takes(shared), "the route after the last session ended")
+}
+
+// testBinding returns a binding on a loopback socket.
+func testBinding(t *testing.T) *psp.Binding {
+	t.Helper()
+	demux := &psp.Demux{}
+	udp := loopback(t)
+	t.Cleanup(func() { _ = udp.Close() })
+	tr := &quic.Transport{Conn: udp, NonQUICPacketHandler: demux.Handle, NonQUICBatchEnd: demux.BatchEnd}
+	b, err := psp.New(psp.Config{Transport: tr, Demux: demux})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_ = b.Close()
+		_ = tr.Close()
+	})
+	return b
+}
+
+// TestLogDenied checks that the root logs the refused packets at most once each minute, with the
+// packets since the last log.
+func TestLogDenied(t *testing.T) {
+	logs := captureLogs(t)
+	r := &root{}
+	start := time.Now()
+	steps := []struct {
+		name string
+		at   time.Duration
+		n    uint64 // RxDenied of the binding.
+		want string // The packets of the log, or empty for no log.
+	}{
+		{"no drop", 0, 0, ""},
+		{"first drops", time.Second, 3, "packets=3"},
+		{"more drops in the same minute", 59 * time.Second, 5, ""},
+		{"a minute after the log", 61 * time.Second, 7, "packets=4"},
+		{"no new drop", 3 * time.Minute, 7, ""},
+	}
+	for _, st := range steps {
+		before := strings.Count(logs.String(), "Dropped packets")
+		r.logDenied(start.Add(st.at), st.n)
+		out := logs.String()
+		if st.want == "" {
+			assert.Equal(t, before, strings.Count(out, "Dropped packets"), st.name)
+			continue
+		}
+		require.Equal(t, before+1, strings.Count(out, "Dropped packets"), st.name)
+		lines := strings.Split(strings.TrimSpace(out), "\n")
+		assert.Contains(t, strings.Fields(lines[len(lines)-1]), st.want, st.name)
 	}
 }
 

@@ -439,6 +439,10 @@ func newDirect(o options, uc *net.UDPConn, self, peer netip.Addr, peerAddr netip
 	l, err := b.AddLink()
 	var p *psp.Peer
 	if err == nil {
+		// The binding takes only the inner packets to its own addresses.
+		err = l.AddSource(netip.PrefixFrom(self, self.BitLen()))
+	}
+	if err == nil {
 		p, err = l.AddRelay(peerAddr)
 	}
 	if err == nil {

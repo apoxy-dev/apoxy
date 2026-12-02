@@ -126,6 +126,9 @@ func newPairOn(t testing.TB, network string, mtu, lanes int) (*node, *node) {
 		var err error
 		n.l, err = n.b.AddLink()
 		require.NoError(t, err)
+		// The binding takes only the inner packets to its own addresses.
+		require.NoError(t, n.l.AddSource(netip.PrefixFrom(n.v4, 32)))
+		require.NoError(t, n.l.AddSource(netip.PrefixFrom(n.v6, 128)))
 		n.peer, err = n.l.AddRelay(addrOf(n.other.tr))
 		require.NoError(t, err)
 		if lanes > 1 {

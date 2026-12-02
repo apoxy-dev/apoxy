@@ -143,7 +143,9 @@ type Binding struct {
 	direct  engine.Routes[*Peer]
 	directN atomic.Int32
 	own     atomic.Pointer[prefixSet] // The own list. Nil is an empty list.
-	takeOut atomic.Pointer[TakeOut]
+	// exported has the networks that the agent advertises, for Accepts. Nil is an empty list.
+	exported atomic.Pointer[prefixSet]
+	takeOut  atomic.Pointer[TakeOut]
 	// spis has the peer of each receive SA. A writer copies it under mu, and readers use no lock.
 	spis atomic.Pointer[map[uint32]*Peer]
 
@@ -633,6 +635,7 @@ func (b *Binding) RemoveRoute(pfx netip.Prefix, p *Peer) bool {
 type Stats struct {
 	RxPackets    uint64 // Packets that passed the checks and went to the driver.
 	RxDrops      uint64 // Packets that failed a check or the delivery, for example no SA.
+	RxDenied     uint64 // Packets to a destination that Accepts refuses. RxDrops has them.
 	RxNoDriver   uint64 // Packets dropped because no driver runs.
 	RxOther      uint64 // Non-QUIC packets that are not PSP, for example probes.
 	TxPackets    uint64 // Packets sent.
@@ -644,6 +647,7 @@ type Stats struct {
 
 type counters struct {
 	rxPackets, rxDrops, rxNoDriver, rxOther     atomic.Uint64
+	rxDenied                                    atomic.Uint64 // Not in rxDrops: Stats adds it.
 	txPackets, txNoRoute, txDrops, txLimitDrops atomic.Uint64
 	txFrames                                    atomic.Uint64 // Data frames sent.
 	txTooBig                                    atomic.Uint64
@@ -654,9 +658,11 @@ type counters struct {
 // Stats returns the packet counters.
 func (b *Binding) Stats() Stats {
 	c := &b.stats
+	denied := c.rxDenied.Load()
 	return Stats{
 		RxPackets:    c.rxPackets.Load(),
-		RxDrops:      c.rxDrops.Load(),
+		RxDrops:      c.rxDrops.Load() + denied,
+		RxDenied:     denied,
 		RxNoDriver:   c.rxNoDriver.Load(),
 		RxOther:      c.rxOther.Load(),
 		TxPackets:    c.txPackets.Load(),
@@ -828,10 +834,18 @@ func (b *Binding) open(d *driver, r *rxReader, pkt []byte, from netip.AddrPort) 
 	var err error
 	if r.link != nil {
 		inner, err = peerconn.OpenData(pkt, b.vni, r.link.routed)
-	} else if inner, o, err = b.rxq.Open(pkt); err == nil {
-		err = b.rxq.Accept(o)
+	} else {
+		inner, o, err = b.rxq.Open(pkt)
 	}
 	if err != nil {
+		b.stats.rxDrops.Add(1)
+		return
+	}
+	// The destination check goes before the replay window, so a refused packet does not move it.
+	if b.denied(inner, o, r.link) {
+		return
+	}
+	if r.link == nil && b.rxq.Accept(o) != nil {
 		b.stats.rxDrops.Add(1)
 		return
 	}

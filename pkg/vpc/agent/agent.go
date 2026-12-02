@@ -30,6 +30,8 @@ const (
 	stableSession = time.Minute
 	openTimeout   = 10 * time.Second
 	tickInterval  = time.Second
+	// deniedInterval is the shortest time between two logs of refused inner packets.
+	deniedInterval = time.Minute
 	// keysTimeout limits one change to PSP mode, from the Rekey call to the
 	// SAs of the relay.
 	keysTimeout = 10 * time.Second

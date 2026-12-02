@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"fmt"
 	"maps"
+	"net/netip"
 	"runtime"
 	"slices"
 	"sync"
@@ -677,11 +678,11 @@ func TestPipeFull(t *testing.T) {
 
 // openSlots opens the packets of s as an open worker does. It returns the packets for the
 // netstack, with a reference of the test on each packet buffer.
-func openSlots(t *testing.T, p *rxPipe, s *rxSet) []rxPacket {
+func openSlots(t *testing.T, p *rxPipe, s *rxSet, refused int) []rxPacket {
 	t.Helper()
 	p.openSet(s)
 	for i := range s.n {
-		require.True(t, s.res[i].ok, "slot %d did not open", i)
+		require.Equal(t, i < s.n-refused, s.res[i].ok, "slot %d", i)
 	}
 	mine := slices.Clone(s.out[:s.nout])
 	for _, r := range mine {
@@ -729,7 +730,7 @@ func TestPipeAcceptDrop(t *testing.T) {
 				s.slots[i] = append(s.slots[i][:0], pkt...)
 			}
 			s.n = 2
-			mine := openSlots(t, d.pipe, s)
+			mine := openSlots(t, d.pipe, s, 0)
 			require.Len(t, mine, 2)
 			// The test is the open worker of the set.
 			s.opened <- struct{}{}
@@ -748,16 +749,20 @@ func TestPipeAcceptDrop(t *testing.T) {
 // Close must wait for the worker, and all packets must drop and release their buffers.
 func TestPipeCloseWhileOpen(t *testing.T) {
 	cases := []struct {
-		name string
-		sets []int // Packets in each set. The first set has packet buffers.
+		name    string
+		sets    []int // Packets in each set. The first set has packet buffers.
+		refused int   // The last packets of the first set go to an address that b does not take.
 	}{
-		{"one set", []int{5}},
-		{"sets wait after it", []int{5, pipeSlots, 1}},
+		{"one set", []int{5}, 0},
+		{"sets wait after it", []int{5, pipeSlots, 1}, 0},
+		{"refused packets in the open set", []int{5}, 2},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			a, b := newPair(t)
 			offer(t, time.Now(), a, b)
+			refusedV4 := netip.MustParseAddr("10.8.0.1")
+			require.NoError(t, a.b.AddRoute(netip.PrefixFrom(refusedV4, 32), a.peer))
 			_, ep := newRecorder(t)
 			d := useNetstack(t, b, ep, 1, 2)
 			var sets []*rxSet
@@ -766,12 +771,16 @@ func TestPipeCloseWhileOpen(t *testing.T) {
 			for si, n := range tc.sets {
 				s := d.pipe.get()
 				for i := range n {
-					pkt := seal(a, flowPacket(1, uint32(total+i)))[addrLen:]
+					inner := flowPacket(1, uint32(total+i))
+					if si == 0 && i >= n-tc.refused {
+						inner = packet(a.v4, refusedV4, 17, 1, 2, 64)
+					}
+					pkt := seal(a, inner)[addrLen:]
 					s.slots[i] = append(s.slots[i][:0], pkt...)
 				}
 				s.n = n
 				if si == 0 {
-					mine = openSlots(t, d.pipe, s)
+					mine = openSlots(t, d.pipe, s, tc.refused)
 				}
 				total += n
 				sets = append(sets, s)
@@ -798,7 +807,7 @@ func TestPipeCloseWhileOpen(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("Close waits for the open workers.")
 			}
-			assert.Equal(t, Stats{RxDrops: uint64(total)}, b.b.Stats())
+			assert.Equal(t, Stats{RxDrops: uint64(total), RxDenied: uint64(tc.refused)}, b.b.Stats())
 			released(t, mine)
 		})
 	}

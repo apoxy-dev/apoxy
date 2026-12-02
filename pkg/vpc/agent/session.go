@@ -55,6 +55,7 @@ type session struct {
 	attached bool
 	id       string // Attachment ID.
 	prefixes []netip.Prefix
+	exported []netip.Prefix // The routes of the attachment of Config that the relay accepted.
 	self     netip.Addr
 	b        *psp.Binding
 	link     *psp.Link
@@ -467,6 +468,7 @@ func (s *session) drain(alts []endpoint) {
 type baseAttached struct {
 	id       string
 	prefixes []netip.Prefix
+	exported []netip.Prefix
 	err      error
 }
 
@@ -490,7 +492,8 @@ func (s *session) attachBase() {
 		if err != nil {
 			return baseAttached{err: err}
 		}
-		return baseAttached{id: res.GetAttachmentId(), prefixes: prefixes}
+		return baseAttached{id: res.GetAttachmentId(), prefixes: prefixes,
+			exported: acceptedRoutes(req.GetRoutes(), res.GetRoutes(), prefixes)}
 	})
 }
 
@@ -499,7 +502,7 @@ func (s *session) baseAttached(m baseAttached) {
 		s.end(m.err)
 		return
 	}
-	s.id, s.prefixes, s.self = m.id, m.prefixes, overlayAddr(m.prefixes)
+	s.id, s.prefixes, s.exported, s.self = m.id, m.prefixes, m.exported, overlayAddr(m.prefixes)
 	// The routes that came for the attachment before the attach leave the table.
 	if removed := s.routes.drop(m.id); len(removed) > 0 {
 		s.up.Send(routesMsg{s: s, changes: removed})
@@ -576,7 +579,8 @@ func (s *session) state() sessState {
 			Name: cfg.Name, Labels: maps.Clone(cfg.Labels), Routes: slices.Clone(cfg.Routes),
 			ID: s.id, Address: s.self, Prefixes: slices.Clone(s.prefixes), Base: true, Relay: s.addr(),
 		},
-		mode: s.mode, reason: s.fallback(), connect: s.d.connect, setup: s.setup, stats: s.d.stats,
+		exported: slices.Clone(s.exported),
+		mode:     s.mode, reason: s.fallback(), connect: s.d.connect, setup: s.setup, stats: s.d.stats,
 		dnsServers: s.d.config.GetDnsServers(), dnsSearch: s.d.config.GetDnsSearchDomains(),
 	}
 }

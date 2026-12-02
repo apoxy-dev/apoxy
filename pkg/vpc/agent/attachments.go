@@ -276,6 +276,7 @@ func (r *root) forget(spec *AttachmentSpec, ctx context.Context) map[*session]bo
 		h.s.mb.Send(detachX{spec, ctx})
 		out[h.s] = true
 	}
+	r.syncExported()
 	return out
 }
 
@@ -293,7 +294,9 @@ func (r *root) attached(m attachedX) {
 		// The spec was forgotten during the call; the session got its detachX.
 		err = fmt.Errorf("%w: %s", ErrNoAttachment, name)
 	case err == nil:
-		h.held[name] = heldX{m.spec, m.at}
+		h.held[name] = heldX{m.spec, m.at, m.exported}
+		// The binding takes the packets to the new routes before Attach returns.
+		r.syncExported()
 		if f := r.a.cfg.OnAttachment; f != nil {
 			r.queue(func() { f(m.at) })
 		}
@@ -411,6 +414,7 @@ type extra struct {
 	spec     *AttachmentSpec
 	id       string
 	prefixes []netip.Prefix
+	exported []netip.Prefix // The routes that the relay accepted.
 }
 
 // xjob is an attachX in a session: queued or in its Attach call.
@@ -500,7 +504,8 @@ func (s *session) attachCall(j *xjob) {
 		if err != nil {
 			return xattached{j: j, err: err}
 		}
-		return xattached{j: j, x: &extra{spec: sp, id: res.GetAttachmentId(), prefixes: prefixes}}
+		exported := acceptedRoutes(req.GetRoutes(), res.GetRoutes(), prefixes)
+		return xattached{j: j, x: &extra{spec: sp, id: res.GetAttachmentId(), prefixes: prefixes, exported: exported}}
 	})
 }
 
@@ -528,7 +533,7 @@ func (s *session) xattached(m xattached) {
 		}
 	}
 	s.extras[x.spec.Name], s.byID[x.id] = x, x
-	s.up.Send(attachedX{s: s, spec: j.spec, at: s.attachmentOf(x)})
+	s.up.Send(attachedX{s: s, spec: j.spec, at: s.attachmentOf(x), exported: slices.Clone(x.exported)})
 }
 
 // attachmentOf returns the extra attachment x of s.

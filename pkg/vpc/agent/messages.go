@@ -133,10 +133,11 @@ type (
 	}
 	// attachedX is the result of an attachX.
 	attachedX struct {
-		s    *session
-		spec *AttachmentSpec
-		at   Attachment
-		err  error
+		s        *session
+		spec     *AttachmentSpec
+		at       Attachment
+		exported []netip.Prefix // The routes of at that the relay accepted.
+		err      error
 	}
 	// detachedX tells that a detachX ended.
 	detachedX struct {
@@ -238,6 +239,7 @@ type sessState struct {
 	link           *psp.Link
 	peer           *psp.Peer
 	base           Attachment
+	exported       []netip.Prefix // The routes of base that the relay accepted.
 	mode           dp.Mode
 	reason         dp.FallbackReason
 	connect, setup time.Duration

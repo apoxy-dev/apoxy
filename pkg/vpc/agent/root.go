@@ -56,8 +56,9 @@ type home struct {
 
 // heldX is an extra attachment on a home session.
 type heldX struct {
-	spec *AttachmentSpec
-	at   Attachment
+	spec     *AttachmentSpec
+	at       Attachment
+	exported []netip.Prefix // The routes of at that the relay accepted.
 }
 
 // routeWait is a routes event whose callback a home session waits for.
@@ -110,6 +111,13 @@ type root struct {
 
 	clamps   map[*psp.Peer]int
 	pspPeers map[*psp.Peer]bool
+
+	// exported are the networks of the last SetExported on exportedB.
+	exported  []netip.Prefix
+	exportedB *psp.Binding
+	// denied is RxDenied of the binding at the last log of refused packets, at deniedLog.
+	denied    uint64
+	deniedLog time.Time
 
 	// cands are the own candidates, with the last host list hostAddrs.
 	// listing is set while a host list runs.
@@ -535,6 +543,7 @@ func (r *root) sessAttached(m sessAttached) {
 		return
 	}
 	h.st = m.st
+	r.syncExported()
 	k := &r.keep
 	k.failed, k.refused = 0, nil
 	h.since = time.Now()
@@ -588,6 +597,7 @@ func (r *root) sessEnded(m sessEnded) {
 	if r.b != nil && m.link != nil {
 		r.b.RemoveLink(m.link)
 	}
+	r.syncExported()
 	if m.peer != nil {
 		r.removePeer(m.peer)
 	}
@@ -775,6 +785,17 @@ func (r *root) tick(now time.Time) {
 	}
 	r.uses(now)
 	r.held()
+	r.logDenied(time.Now(), r.b.Stats().RxDenied)
+}
+
+// logDenied logs the inner packets that the binding refused for their destination since the last
+// log, at most once each deniedInterval. n is the RxDenied count of the binding.
+func (r *root) logDenied(now time.Time, n uint64) {
+	if n == r.denied || now.Sub(r.deniedLog) < deniedInterval {
+		return
+	}
+	slog.Warn("Dropped packets to addresses that this agent does not accept", "packets", n-r.denied)
+	r.denied, r.deniedLog = n, now
 }
 
 // peerHome returns the home session whose relay peer is p, or nil.

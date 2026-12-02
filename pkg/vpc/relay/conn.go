@@ -578,9 +578,9 @@ func (a *connProc) attached(e attached) {
 	ca.res = nil
 }
 
-// routeResult returns the answer for the advertised route p of an attachment with the addresses
-// addrs. An agent finds the VPC network in the same way.
-func routeResult(p netip.Prefix, addrs []netip.Prefix) dpv1.RouteResult {
+// RouteResult returns the answer for the masked advertised route p of an attachment with the
+// addresses addrs. An agent uses it for the routes that it takes packets for.
+func RouteResult(p netip.Prefix, addrs []netip.Prefix) dpv1.RouteResult {
 	inVPC := func(a netip.Prefix) bool { return p.Overlaps(tunnet.NetworkPrefixOf(a.Addr())) }
 	switch {
 	case p.Bits() == 0:
@@ -598,7 +598,7 @@ func routeResult(p netip.Prefix, addrs []netip.Prefix) dpv1.RouteResult {
 func acceptRoutes(att *Attachment, routes []netip.Prefix) []*dpv1.RouteStatus {
 	out := make([]*dpv1.RouteStatus, len(routes))
 	for i, p := range routes {
-		res := routeResult(p, att.Addresses)
+		res := RouteResult(p, att.Addresses)
 		out[i] = &dpv1.RouteStatus{Prefix: p.String(), Result: res}
 		if res == dpv1.RouteResult_ROUTE_RESULT_ACCEPTED {
 			att.Routes = append(att.Routes, p)

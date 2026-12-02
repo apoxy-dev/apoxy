@@ -4,7 +4,9 @@ package agent
 
 import (
 	"net/netip"
+	"slices"
 
+	"github.com/apoxy-dev/apoxy/pkg/vpc/relay"
 	dp "github.com/apoxy-dev/apoxy/proto/vpc/datapath/v1"
 )
 
@@ -12,6 +14,50 @@ import (
 // route: it is not a default route and does not overlap the VPC network vpc.
 func Routable(p, vpc netip.Prefix) bool {
 	return p.Bits() > 0 && !p.Overlaps(vpc)
+}
+
+// acceptedRoutes returns the routes of an Attach request that the relay accepted, masked: each route
+// that the relay rules accept for the addresses addrs, unless the answer of the relay refuses it. A
+// route with no answer is accepted.
+func acceptedRoutes(routes []string, answers []*dp.RouteStatus, addrs []netip.Prefix) []netip.Prefix {
+	var out []netip.Prefix
+	for i, r := range routes {
+		p, err := netip.ParsePrefix(r)
+		if err != nil {
+			continue
+		}
+		p = p.Masked()
+		if relay.RouteResult(p, addrs) != dp.RouteResult_ROUTE_RESULT_ACCEPTED {
+			continue
+		}
+		if i < len(answers) && answers[i].GetResult() != dp.RouteResult_ROUTE_RESULT_ACCEPTED {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// syncExported gives the binding the routes that the relays accepted for the live sessions, so
+// that the agent takes the inner packets to them. The root runs it after each change of them.
+func (r *root) syncExported() {
+	if r.b == nil {
+		return
+	}
+	var out []netip.Prefix
+	for _, h := range r.live() {
+		out = append(out, h.st.exported...)
+		for _, x := range h.held {
+			out = append(out, x.exported...)
+		}
+	}
+	slices.SortFunc(out, netip.Prefix.Compare)
+	out = slices.Compact(out)
+	if r.exportedB == r.b && slices.Equal(out, r.exported) {
+		return
+	}
+	r.b.SetExported(out)
+	r.exported, r.exportedB = out, r.b
 }
 
 // routeTable is the prefixes of the other attachments on one relay session,

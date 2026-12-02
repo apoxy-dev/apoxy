@@ -82,6 +82,10 @@ func newDirect(t *testing.T, kind directRx, mtu int) (*dnode, *dnode) {
 		n.direct, err = n.b.AddDirect(addrOf(n.other.tr))
 		require.NoError(t, err)
 		n.b.SetOwn(n.own)
+		// The own list is in the sources, as the attach of each session puts it there.
+		for _, pfx := range n.own {
+			require.NoError(t, n.l.AddSource(pfx))
+		}
 		n.taken = make(chan takenPkt, 256)
 		n.b.SetTakeOut(func(pkt []byte, src Source) {
 			select {
@@ -98,6 +102,9 @@ func newDirect(t *testing.T, kind directRx, mtu int) (*dnode, *dnode) {
 			useNetstack(t, n.node, channel.New(256, DefaultMTU, ""), 2, int(kind-directConsume)*2)
 		}
 	}
+	a.b.SetExported([]netip.Prefix{netip.PrefixFrom(advertised, 64).Masked()})
+	// b is also the relay route to elsewhere, so it takes the packets to elsewhere.
+	b.b.SetExported([]netip.Prefix{netip.PrefixFrom(elsewhere, 96).Masked()})
 	for _, x := range [][2]*dnode{{a, b}, {b, a}} {
 		req, err := x[0].direct.Offer(now)
 		require.NoError(t, err)
@@ -112,10 +119,10 @@ func newDirect(t *testing.T, kind directRx, mtu int) (*dnode, *dnode) {
 // receive peer of b for that relay. The other sources of a use the first link.
 func secondLink(t *testing.T, a *dnode) *Peer {
 	t.Helper()
-	require.NoError(t, a.l.AddSource(ownA[0]))
 	a.b.SetDefault(a.l)
 	l, err := a.b.AddLink()
 	require.NoError(t, err)
+	a.l.RemoveSource(ownA[1])
 	require.NoError(t, l.AddSource(ownA[1]))
 	r, err := l.AddRelay(addrOf(a.other.tr))
 	require.NoError(t, err)
