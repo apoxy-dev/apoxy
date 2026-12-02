@@ -171,6 +171,11 @@ func (in *RelayConfig) DeepCopyInto(out *RelayConfig) {
 		*out = new(v1.Duration)
 		**out = **in
 	}
+	if in.MasterKeyLifetime != nil {
+		in, out := &in.MasterKeyLifetime, &out.MasterKeyLifetime
+		*out = new(v1.Duration)
+		**out = **in
+	}
 	return
 }
 
@@ -344,6 +349,11 @@ func (in *VPCConfig) DeepCopyInto(out *VPCConfig) {
 	if in.DirectPaths != nil {
 		in, out := &in.DirectPaths, &out.DirectPaths
 		*out = new(bool)
+		**out = **in
+	}
+	if in.MasterKeyLifetime != nil {
+		in, out := &in.MasterKeyLifetime, &out.MasterKeyLifetime
+		*out = new(v1.Duration)
 		**out = **in
 	}
 	return

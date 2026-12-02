@@ -6,12 +6,15 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"net/netip"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/apoxy-dev/softpsp/keys"
 	p4 "github.com/p4lang/p4runtime/go/p4/v1"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -51,6 +54,15 @@ func writeTicks(t *testing.T, tg dp.Target, ks ...[]keyTick) {
 	}
 	require.NoError(t, b.write(t.Context(), tg))
 }
+
+// noAddresses is the Addresses of a router that gives no prefix.
+type noAddresses struct{}
+
+func (noAddresses) Assign(context.Context, *Attachment, func()) ([]netip.Prefix, error) {
+	return nil, errors.New("the test gives no prefix")
+}
+func (noAddresses) Attached(*Attachment) {}
+func (noAddresses) Release(*Attachment)  {}
 
 // readTarget is a data plane whose Read fails while fail is set.
 type readTarget struct {
@@ -135,7 +147,7 @@ func TestKeyTickRetriesDelete(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			tg := &readTarget{Pipeline: dp.New(dropSend{}, aead.GCM{})}
-			k, err := newKeyEngine(tg)
+			k, err := newKeyEngine(tg, 0)
 			require.NoError(t, err)
 			life := k.table.Lifetime()
 			key := make([]byte, 16)
@@ -196,7 +208,7 @@ func TestKeyTickRetriesDelete(t *testing.T) {
 			_, has := rx[old]
 			assert.False(t, has, "the old RX entry is in the data plane")
 			if tc.cur {
-				assert.Equal(t, t1.Add(life).UnixNano(), rx[cur], "the end time of the new RX entry")
+				assert.Equal(t, t1.Add(2*life).UnixNano(), rx[cur], "the end time of the new RX entry: its expiry plus the SA lifetime")
 			}
 		})
 	}
@@ -218,7 +230,7 @@ func TestKeyTickOldTrunkSession(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			tg := dp.New(dropSend{}, aead.GCM{})
-			k, err := newKeyEngine(tg)
+			k, err := newKeyEngine(tg, 0)
 			require.NoError(t, err)
 			key := make([]byte, 16)
 			_, _ = rand.Read(key)
@@ -273,7 +285,7 @@ func TestKeyTickOldTrunkSession(t *testing.T) {
 func TestKeyTickLiveSessionTx(t *testing.T) {
 	const port, spiA, spiB = 9, 0x2001, 0x2002
 	tg := dp.New(dropSend{}, aead.GCM{})
-	k, err := newKeyEngine(tg)
+	k, err := newKeyEngine(tg, 0)
 	require.NoError(t, err)
 	key := make([]byte, 16)
 	_, _ = rand.Read(key)
@@ -316,7 +328,7 @@ func TestKeyTickLiveSessionTx(t *testing.T) {
 func TestKeyTickReoffer(t *testing.T) {
 	const port, spi = 9, 0x2001
 	tg := dp.New(dropSend{}, aead.GCM{})
-	k, err := newKeyEngine(tg)
+	k, err := newKeyEngine(tg, 0)
 	require.NoError(t, err)
 	key := make([]byte, 16)
 	_, _ = rand.Read(key)
@@ -373,7 +385,7 @@ func TestKeyTickRekeyAndExpiry(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			tg := dp.New(dropSend{}, aead.GCM{})
-			k, err := newKeyEngine(tg)
+			k, err := newKeyEngine(tg, 0)
 			require.NoError(t, err)
 			life := k.table.Lifetime()
 			key := make([]byte, 16)
@@ -430,18 +442,19 @@ func TestKeyTickRekeyAndExpiry(t *testing.T) {
 					rx[se.GetSpi()] = se.GetEndUnixNano()
 				}
 			}
-			assert.Equal(t, map[uint32]int64{next: t3.Add(life).UnixNano()}, rx, "the RX entries and their end times")
+			assert.Equal(t, map[uint32]int64{next: t3.Add(2 * life).UnixNano()}, rx, "the RX entries and their end times")
 		})
 	}
 }
 
 // TestTrunkRxEnd checks the end time of each RX entry of a trunk offer, and of the SA that replaces
-// a refused SA: each is the time of its offer plus the lifetime of the SA.
+// a refused SA: each is the expiry of its SA plus the SA lifetime.
 func TestTrunkRxEnd(t *testing.T) {
 	const port = 9
 	tg := dp.New(dropSend{}, aead.GCM{})
-	k, err := newKeyEngine(tg)
+	k, err := newKeyEngine(tg, 0)
 	require.NoError(t, err)
+	life := k.table.Lifetime()
 	ends := func() map[uint32]int64 {
 		entries, err := readKeys(t.Context(), tg)
 		require.NoError(t, err)
@@ -459,7 +472,7 @@ func TestTrunkRxEnd(t *testing.T) {
 	require.NoError(t, b.write(t.Context(), tg))
 	want := map[uint32]int64{}
 	for _, sa := range req.SAs {
-		want[sa.SPI] = t0.Add(sa.ExpiresIn).UnixNano()
+		want[sa.SPI] = t0.Add(sa.ExpiresIn + life).UnixNano()
 	}
 	require.NotEmpty(t, want)
 	assert.Equal(t, want, ends(), "the RX entries of the offer")
@@ -472,8 +485,121 @@ func TestTrunkRxEnd(t *testing.T) {
 	delete(want, refused)
 	for _, sa := range req.SAs {
 		if _, ok := want[sa.SPI]; !ok {
-			want[sa.SPI] = t1.Add(sa.ExpiresIn).UnixNano()
+			want[sa.SPI] = t1.Add(sa.ExpiresIn + life).UnixNano()
 		}
 	}
 	assert.Equal(t, want, ends(), "the RX entries after the refusal")
+}
+
+// rxEnds returns the end time of each RX entry of the data plane tg.
+func rxEnds(t *testing.T, tg dp.Target) map[uint32]int64 {
+	t.Helper()
+	entries, err := readKeys(t.Context(), tg)
+	require.NoError(t, err)
+	rx := map[uint32]int64{}
+	for _, se := range entries {
+		if se.GetDirection() == dpv1.PspSaDirection_PSP_SA_DIRECTION_RX {
+			rx[se.GetSpi()] = se.GetEndUnixNano()
+		}
+	}
+	return rx
+}
+
+// TestKeyTickMasterKeyChange runs 3 master key changes of 1 min with a tick each second. The Write of
+// each rekey moves the end of the old RX entry to V = 15 s after the change plus the SA lifetime.
+func TestKeyTickMasterKeyChange(t *testing.T) {
+	const port, changes, master = 7, 3, time.Minute
+	cases := []struct {
+		name     string
+		failRead bool // The Reads in V/2 after each change fail, so the old entry keeps its end time.
+		limit    bool // The old SA is at its packet limit in the tick of each change.
+	}{
+		{name: "the tick of the rekey reads the data plane"},
+		{name: "the Read of the tick of the rekey fails", failRead: true},
+		{name: "the packet limit rekeys the old SA before its time", limit: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tg := &readTarget{Pipeline: dp.New(dropSend{}, aead.GCM{})}
+			k, err := newKeyEngine(tg, master)
+			require.NoError(t, err)
+			life := k.table.Lifetime()
+			v := min(life, master) / 4
+			key := make([]byte, 16)
+			_, _ = rand.Read(key)
+			t0 := time.Now()
+			agentSA := keys.Request{Op: keys.OpOffer, SAs: []keys.SA{{SPI: 0x1001, Key: key, VNI: 0x1234, ExpiresIn: 4 * life}}}
+			b, req, _, ok, _, err := k.offer(port, 0x1234, 1400, agentSA, t0)
+			require.NoError(t, err)
+			require.True(t, ok)
+			require.NoError(t, b.write(t.Context(), tg))
+			cur, curEnd := req.SAs[0].SPI, t0.Add(2*life).UnixNano()
+			require.Equal(t, map[uint32]int64{cur: curEnd}, rxEnds(t, tg), "the RX entry of the offer")
+
+			rekeys := 0
+			for now := t0.Add(time.Second); !now.After(t0.Add(changes*master + v)); now = now.Add(time.Second) {
+				since := now.Sub(t0) % master
+				change := now.Add(-since)
+				tg.fail = tc.failRead && change.After(t0) && since <= v/2+time.Second
+				if tc.limit && change.After(t0) && since == 0 {
+					k.ports[port].rekeyAt = 0
+				}
+				ks, _ := k.tick(t.Context(), now, nil)
+				tg.fail = false
+				// The rekey, the MODIFY and the deletes go in one Write.
+				writeTicks(t, tg, ks)
+				for _, kt := range ks {
+					if kt.rekey == nil {
+						continue
+					}
+					rekeys++
+					require.True(t, change.After(t0), "a rekey before the first change at %v", now.Sub(t0))
+					assert.LessOrEqual(t, since, v/2+time.Second, "the rekey at %v comes in V/2 after the change", now.Sub(t0))
+					next, nextEnd := kt.rekey.SAs[0].SPI, now.Add(2*life).UnixNano()
+					old := change.Add(v + life).UnixNano()
+					if tc.failRead {
+						old = curEnd
+					}
+					assert.Equal(t, map[uint32]int64{cur: old, next: nextEnd}, rxEnds(t, tg), "the RX entries after the rekey at %v", now.Sub(t0))
+					cur, curEnd = next, nextEnd
+				}
+				if change.After(t0) && since == v {
+					assert.Equal(t, map[uint32]int64{cur: curEnd}, rxEnds(t, tg), "the RX entries at the end of the old SA at %v", now.Sub(t0))
+				}
+			}
+			assert.Equal(t, changes, rekeys, "rekeys")
+			assert.Equal(t, keys.ReceiverStats{Rotations: changes}, k.recv.Stats(), "master key changes and forced deletes")
+		})
+	}
+}
+
+// TestMasterKeyForcedMetric changes the master key of a relay twice in V while a port has an RX SA
+// of the first key. The second change deletes the SA at once, and the metrics count it.
+func TestMasterKeyForcedMetric(t *testing.T) {
+	r, err := NewRouter(Config{Relay: &dpv1.RelayRef{Id: "relay-1"}, Target: dp.New(dropSend{}, aead.GCM{}), Addresses: noAddresses{}})
+	require.NoError(t, err)
+	key := make([]byte, 16)
+	_, _ = rand.Read(key)
+	now := time.Now()
+	agentSA := keys.Request{Op: keys.OpOffer, SAs: []keys.SA{{SPI: 0x1001, Key: key, VNI: 0x1234, ExpiresIn: time.Hour}}}
+	_, req, _, ok, _, err := r.keys.offer(7, 0x1234, 1400, agentSA, now)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NoError(t, r.keys.recv.Rotate(now))
+	require.NoError(t, r.keys.recv.Rotate(now.Add(time.Second)))
+
+	reg := prometheus.NewRegistry()
+	require.NoError(t, reg.Register(r))
+	mfs, err := reg.Gather()
+	require.NoError(t, err)
+	got := map[string]float64{}
+	for _, mf := range mfs {
+		if strings.HasPrefix(mf.GetName(), "apoxy_vpc_relay_master_key_") {
+			got[mf.GetName()] = mf.GetMetric()[0].GetCounter().GetValue()
+		}
+	}
+	assert.Equal(t, map[string]float64{
+		"apoxy_vpc_relay_master_key_rotations_total":      2,
+		"apoxy_vpc_relay_master_key_forced_deletes_total": float64(len(req.SAs)),
+	}, got)
 }

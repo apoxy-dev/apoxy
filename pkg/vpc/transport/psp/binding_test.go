@@ -13,6 +13,7 @@ import (
 	"github.com/apoxy-dev/softpsp/keys"
 	pspwire "github.com/apoxy-dev/softpsp/psp"
 	"github.com/apoxy-dev/softpsp/vtep/netstack"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gvisor.dev/gvisor/pkg/tcpip"
@@ -387,7 +388,7 @@ func TestLanes(t *testing.T) {
 	a, b := newPair(t)
 	tab, err := engine.NewRxTable(engine.RxConfig{Queues: 4})
 	require.NoError(t, err)
-	r, err := keys.NewReceiver(tab, pspwire.AESGCM128)
+	r, err := keys.NewReceiver(tab, keys.ReceiverConfig{Version: pspwire.AESGCM128})
 	require.NoError(t, err)
 	rp, err := r.NewPeer(keys.PeerConfig{VNI: testVNI, MTU: DefaultMTU, Lanes: 4, Sources: func(netip.Addr) bool { return true }})
 	require.NoError(t, err)
@@ -581,6 +582,58 @@ func TestRekeyInFlight(t *testing.T) {
 		st := n.b.Stats()
 		assert.Equal(t, Stats{RxPackets: rounds * perRound}, st)
 	}
+}
+
+// TestMasterKeyChange runs 3 master key changes of 1 min with a Tick each second: the rekeys come in
+// V/2 = 7.5 s, the old SAs end at V = 15 s, and a packet sealed before each Tick opens after it. Then
+// a change in V deletes the SAs of the master key before it at once.
+func TestMasterKeyChange(t *testing.T) {
+	const master, changes = time.Minute, 3
+	a, b := newPairWith(t, "udp4", Config{MasterKeyLifetime: master}, 1)
+	start := time.Now()
+	offer(t, start, a, b)
+	v := min(a.b.table.Lifetime(), master) / 4
+	rotations, forced := testutil.ToFloat64(keyRotations), testutil.ToFloat64(keyForced)
+	ups := 0
+	for now := start.Add(time.Second); !now.After(start.Add(changes*master + v)); now = now.Add(time.Second) {
+		var inFlight [2][]byte
+		for i, n := range []*node{a, b} {
+			phy := make([]byte, 2048)
+			m, _ := (&driver{b: n.b}).VirtToPhy(packet(n.v4, n.other.v4, 17, 1, 9, 500), phy)
+			require.NotZero(t, m)
+			inFlight[i] = phy[addrLen:m]
+		}
+		since := now.Sub(start) % master
+		for _, x := range []*node{a, b} {
+			got, _, err := x.b.Tick(now)
+			require.NoError(t, err)
+			for _, u := range got {
+				require.Greater(t, now.Sub(start), master, "a rekey before the first change")
+				assert.LessOrEqual(t, since, v/2+time.Second, "the rekey at %v comes in V/2 after the change", now.Sub(start))
+				assert.Equal(t, now.Add(-since).Add(v), u.Ends, "the end of the SAs that the rekey at %v replaces", now.Sub(start))
+				require.NoError(t, give(x.other, u.Request, now))
+				ups++
+			}
+			if now.Sub(start) >= master && since < v {
+				assert.Equal(t, now.Add(-since).Add(v), x.b.OldKeyEnd(now), "the end of the old SAs at %v", now.Sub(start))
+			} else {
+				assert.Zero(t, x.b.OldKeyEnd(now), "the end of the old SAs at %v", now.Sub(start))
+			}
+		}
+		require.NotNil(t, open(b.b, inFlight[0]), "the packet of a at %v", now.Sub(start))
+		require.NotNil(t, open(a.b, inFlight[1]), "the packet of b at %v", now.Sub(start))
+	}
+	assert.Equal(t, 2*changes, ups, "rekeys")
+	assert.Equal(t, float64(2*changes), testutil.ToFloat64(keyRotations)-rotations, "master key changes in the metric")
+	assert.Zero(t, testutil.ToFloat64(keyForced)-forced, "forced deletes in the metric")
+
+	// The SA of b in a has the current master key. Two changes in V delete it at the second one.
+	now := start.Add(changes*master + 2*v)
+	require.NoError(t, a.b.Rotate(now))
+	require.NoError(t, a.b.Rotate(now.Add(time.Second)))
+	assert.Equal(t, now.Add(time.Second).Add(v), a.b.OldKeyEnd(now.Add(time.Second)), "the end of the old SAs after the second change")
+	assert.Equal(t, float64(2*changes+2), testutil.ToFloat64(keyRotations)-rotations, "master key changes in the metric")
+	assert.Equal(t, 1.0, testutil.ToFloat64(keyForced)-forced, "forced deletes in the metric")
 }
 
 func TestInnerDst(t *testing.T) {

@@ -52,12 +52,15 @@ type (
 	}
 	// routesDone tells that the callback of the routes of the delta rev returned.
 	routesDone struct{ rev uint64 }
-	// rekeyMsg has new receive SAs for the relay peer. Attempt 0 is a renewal.
+	// rekeyMsg has new receive SAs for the relay peer. Attempt 0 is a renewal: ends is the end of the
+	// SAs that it replaces, or zero. retry is set in the answer to a try of a session renewal.
 	rekeyMsg struct {
 		peer    *psp.Peer
 		attempt uint64
 		req     keys.Request
 		err     error
+		ends    time.Time
+		retry   bool
 	}
 	// appliedMsg is the result of the transmit SAs of an applyMsg.
 	appliedMsg struct {
@@ -110,12 +113,14 @@ type (
 		rev     uint64
 	}
 	// offerMsg, refusedMsg and applyMsg are key operations on the relay peer of
-	// a session, or on the direct peer of a pair when pr is set.
+	// a session, or on the direct peer of a pair when pr is set. The answer to
+	// an offerMsg has its retry.
 	offerMsg struct {
 		s       *session
 		pr      *pair
 		peer    *psp.Peer
 		attempt uint64
+		retry   bool
 	}
 	refusedMsg struct {
 		s       *session

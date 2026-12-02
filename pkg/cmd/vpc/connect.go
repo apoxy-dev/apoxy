@@ -173,6 +173,14 @@ func directPaths(c *configv1alpha1.Config) bool {
 	return *c.VPC.DirectPaths
 }
 
+// masterKeyLifetime returns the master key lifetime of the CLI config c. Zero means the default.
+func masterKeyLifetime(c *configv1alpha1.Config) time.Duration {
+	if c == nil || c.VPC == nil || c.VPC.MasterKeyLifetime == nil {
+		return 0
+	}
+	return c.VPC.MasterKeyLifetime.Duration
+}
+
 // isSocketPath reports whether s is a file path, not a network address.
 func isSocketPath(s string) bool {
 	if strings.Contains(s, "://") {
@@ -213,6 +221,7 @@ func runConnect(ctx context.Context, out io.Writer, vpc string, o *connectOption
 		return fmt.Errorf("failed to load the CLI config: %w", err)
 	}
 	cfg.DirectPaths = directPaths(c)
+	cfg.MasterKeyLifetime = masterKeyLifetime(c)
 	// Enroll gives the relays. With a cached cert, the agent starts while the
 	// apiserver is down. An identity file has the relays.
 	target := fmt.Sprintf("VPC %q", vpc)

@@ -38,6 +38,9 @@ const (
 	// maxRefusals is the most Rekey calls of one key change whose SPIs the
 	// relay refuses.
 	maxRefusals = 3
+	// minMasterKeyLifetime is the least Config.MasterKeyLifetime. The old SAs end at a quarter of
+	// it, after the keysTimeout of a PSP attempt, so the SAs held in the attempt go before then.
+	minMasterKeyLifetime = time.Minute
 	// pspPasses is the number of PSP probes in a row that must pass, after a
 	// probe that failed, before the agent changes from QUIC mode to PSP mode.
 	pspPasses = 2
@@ -144,6 +147,9 @@ type Config struct {
 	// PairOpenTimeout is the time that a new channel to a peer agent has to
 	// open. Zero means 30 s.
 	PairOpenTimeout time.Duration
+	// MasterKeyLifetime is the age at which the agent changes the master key of
+	// its receive SAs. Zero means 1 h. The least value is 1 min.
+	MasterKeyLifetime time.Duration
 }
 
 // Agent keeps attached relay sessions for one VPC. Run starts its processes;

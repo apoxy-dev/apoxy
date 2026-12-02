@@ -110,6 +110,12 @@ func newPairLanes(t testing.TB, mtu, lanes int) (*node, *node) {
 // newPairOn is newPairLanes with the agent sockets on the loopback address of network.
 func newPairOn(t testing.TB, network string, mtu, lanes int) (*node, *node) {
 	t.Helper()
+	return newPairWith(t, network, Config{MTU: mtu}, lanes)
+}
+
+// newPairWith is newPairOn with the binding config cfg, without its transport, demux and VNI.
+func newPairWith(t testing.TB, network string, cfg Config, lanes int) (*node, *node) {
+	t.Helper()
 	a := &node{v4: netip.MustParseAddr("10.0.0.1"), v6: netip.MustParseAddr("fd00::1")}
 	b := &node{v4: netip.MustParseAddr("10.0.0.2"), v6: netip.MustParseAddr("fd00::2")}
 	a.other, b.other = b, a
@@ -118,7 +124,9 @@ func newPairOn(t testing.TB, network string, mtu, lanes int) (*node, *node) {
 		n.tr = newTransportOn(t, network, dm.Handle)
 		n.tr.NonQUICBatchEnd = dm.BatchEnd
 		var err error
-		n.b, err = New(Config{Transport: n.tr, Demux: dm, VNI: testVNI, MTU: mtu})
+		c := cfg
+		c.Transport, c.Demux, c.VNI = n.tr, dm, testVNI
+		n.b, err = New(c)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = n.b.Close() })
 	}

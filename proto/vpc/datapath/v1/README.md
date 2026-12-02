@@ -750,7 +750,11 @@ entry it gives `packets` and `seq`.
 An RX entry has an end time, `end_unix_nano`: a positive time, or 0 for no
 end. From that time the data plane refuses the packets of the SPI as if it had
 no entry, also before the control plane deletes the entry. The relay control
-plane always sets it to the expiry of the SA. A key never changes in place, so
+plane sets it to the expiry of the SA plus the SA lifetime: the control plane
+deletes the entry at the expiry, and the end time applies only when that delete
+does not come. When a rekey replaces an SA, the control plane moves the end time
+of its entry to the new expiry of the SA plus the SA lifetime with a MODIFY, in
+the Write of the new entries. A key never changes in place, so
 a MODIFY is valid only for an RX entry, with the same port, session and lane,
 no key, and a positive end time that is not later than the current one. The
 data plane refuses each other MODIFY with `INVALID_ARGUMENT`, and a valid

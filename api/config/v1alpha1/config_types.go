@@ -59,6 +59,10 @@ type VPCConfig struct {
 	// when one works, with the relay path as the backup. Omitted means true.
 	// +optional
 	DirectPaths *bool `json:"directPaths,omitempty"`
+	// MasterKeyLifetime is the age at which the agent changes the master key of
+	// its receive keys. Omitted or 0 (the default) is 1h; the least is 1m.
+	// +optional
+	MasterKeyLifetime *metav1.Duration `json:"masterKeyLifetime,omitempty"`
 }
 
 // Project is a configuration for a project.
@@ -290,6 +294,10 @@ type RelayConfig struct {
 	// default) is 100ms; 0 writes each change at once.
 	// +optional
 	TableWriteInterval *metav1.Duration `json:"tableWriteInterval,omitempty"`
+	// MasterKeyLifetime is the age at which the relay changes the master key of
+	// its receive keys. Omitted or 0 (the default) is 1h; the least is 1m.
+	// +optional
+	MasterKeyLifetime *metav1.Duration `json:"masterKeyLifetime,omitempty"`
 }
 
 // RelayInterfaceSource tells where the relay finds its interface and the

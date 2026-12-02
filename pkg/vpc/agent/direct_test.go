@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -234,11 +235,13 @@ func (*pipeNet) ClampMTU() int  { return 0 }
 func (*pipeNet) DeviceMTU() int { return psp.DefaultMTU }
 
 // procRoot is the root of one pair in a process test. It opens the channel, gives SAs for each
-// offer and keeps each key change that the pair applies.
+// offer and keeps each key change that the pair applies. While hold is set, it does not answer the
+// applies.
 type procRoot struct {
 	mb      *proc.Mailbox
 	applied chan keys.Request
 	ended   chan struct{}
+	hold    atomic.Bool
 }
 
 func newProcRoot() *procRoot {
@@ -257,7 +260,9 @@ func (r *procRoot) run() {
 				m.pr.mb.Send(rekeyMsg{attempt: m.attempt, req: testSAs(keys.OpOffer, spi)})
 			case applyMsg:
 				r.applied <- m.req
-				m.pr.mb.Send(appliedMsg{attempt: m.attempt})
+				if !r.hold.Load() {
+					m.pr.mb.Send(appliedMsg{attempt: m.attempt})
+				}
 			case removePeerMsg:
 				m.p.mb.Send(peerRemoved{})
 			case pairEnded:
@@ -286,16 +291,16 @@ func procAgent(t *testing.T, ca *testCA, name string) *Agent {
 	return New(Config{Identity: ids, Transport: tr})
 }
 
-// TestPairRekey runs two pair processes with a test root each. A rekeyMsg to one pair after the
-// open makes a Keys call with the rekey, and the other pair applies it.
-func TestPairRekey(t *testing.T) {
-	t.Parallel()
+// procPairs starts the pairs of agents a and b, each with a test root, and waits until each pair
+// applied the offer of the other.
+func procPairs(t *testing.T) (pa, pb *pair, rootA, rootB *procRoot) {
+	t.Helper()
 	ca := newCA(t)
 	pfxA, pfxB := netip.MustParsePrefix("fd00:1::/96"), netip.MustParsePrefix("fd00:2::/96")
 	fa := flow{own: relay.OverlayAddr(pfxA), peer: relay.OverlayAddr(pfxB)}
 	fb := flow{own: fa.peer, peer: fa.own}
 	refA, refB := &flowRef{rx: proc.NewMailbox(pairRx)}, &flowRef{rx: proc.NewMailbox(pairRx)}
-	rootA, rootB := newProcRoot(), newProcRoot()
+	rootA, rootB = newProcRoot(), newProcRoot()
 	start := func(ag *Agent, root *procRoot, f flow, ref, other *flowRef, own netip.Prefix, dial bool) *pair {
 		p := newPair(ag, root.mb, pairStart{
 			flow: f, inst: rand.Uint64(), b: &pipeNet{to: other}, dial: dial, ref: ref,
@@ -305,8 +310,8 @@ func TestPairRekey(t *testing.T) {
 		go p.run()
 		return p
 	}
-	pa := start(procAgent(t, ca, "a"), rootA, fa, refA, refB, pfxA, true)
-	pb := start(procAgent(t, ca, "b"), rootB, fb, refB, refA, pfxB, false)
+	pa = start(procAgent(t, ca, "a"), rootA, fa, refA, refB, pfxA, true)
+	pb = start(procAgent(t, ca, "b"), rootB, fb, refB, refA, pfxB, false)
 
 	// Each side applies the offer of the other.
 	for _, r := range []*procRoot{rootA, rootB} {
@@ -317,6 +322,29 @@ func TestPairRekey(t *testing.T) {
 			t.Fatal("no offer from the peer")
 		}
 	}
+	return pa, pb, rootA, rootB
+}
+
+// endPairs sends the end to each pair, and waits for the end of the pairs of the roots.
+func endPairs(t *testing.T, pairs []*pair, roots ...*procRoot) {
+	t.Helper()
+	for _, p := range pairs {
+		p.mb.Send(endMsg{})
+	}
+	for _, r := range roots {
+		select {
+		case <-r.ended:
+		case <-time.After(pairWait):
+			t.Fatal("the pair did not end")
+		}
+	}
+}
+
+// TestPairRekey runs two pair processes with a test root each. A rekeyMsg to one pair after the
+// open makes a Keys call with the rekey, and the other pair applies it.
+func TestPairRekey(t *testing.T) {
+	t.Parallel()
+	pa, pb, rootA, rootB := procPairs(t)
 	pa.mb.Send(rekeyMsg{req: testSAs(keys.OpRekey, 0x7777)})
 	select {
 	case req := <-rootB.applied:
@@ -328,13 +356,55 @@ func TestPairRekey(t *testing.T) {
 	}
 
 	// The end sequence ends discovery and the tasks of each pair.
-	pa.mb.Send(endMsg{})
-	pb.mb.Send(endMsg{})
-	for _, r := range []*procRoot{rootA, rootB} {
-		select {
-		case <-r.ended:
-		case <-time.After(pairWait):
-			t.Fatal("the pair did not end")
-		}
+	endPairs(t, []*pair{pa, pb}, rootA, rootB)
+}
+
+// TestPairRenewalEnds checks that a renewal that the peer did not apply when the old SAs end, also
+// one that waits behind another Keys call, ends the pair: its traffic goes on the relay route.
+func TestPairRenewalEnds(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		hold   bool // The root of b does not answer applies, so the Keys calls wait.
+		behind bool // A renewal with no end comes first, so the renewal waits behind its call.
+	}{
+		{name: "the peer applies the renewal before the end"},
+		{name: "the peer does not answer before the end: the pair ends", hold: true},
+		{name: "the renewal waits behind a call that the peer does not answer: the pair ends", hold: true, behind: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pa, pb, rootA, rootB := procPairs(t)
+			rootB.hold.Store(tc.hold)
+			start, first := time.Now(), uint32(0x7777)
+			if tc.behind {
+				first = 0x6666
+				pa.mb.Send(rekeyMsg{req: testSAs(keys.OpRekey, first)})
+			}
+			pa.mb.Send(rekeyMsg{req: testSAs(keys.OpRekey, 0x7777), ends: start.Add(500 * time.Millisecond)})
+			select {
+			case req := <-rootB.applied:
+				assert.Equal(t, first, req.SAs[0].SPI)
+			case <-time.After(pairWait):
+				t.Fatal("no Keys call with the renewal")
+			}
+			if !tc.hold {
+				select {
+				case <-rootA.ended:
+					t.Fatal("the pair ended after the peer applied the renewal")
+				case <-time.After(time.Second):
+				}
+				endPairs(t, []*pair{pa, pb}, rootA, rootB)
+				return
+			}
+			// The Keys call has peerCallTimeout, so only the end of the renewal ends the pair this soon.
+			select {
+			case <-rootA.ended:
+			case <-time.After(peerCallTimeout - time.Second):
+				t.Fatal("the pair did not end at the end of the renewal")
+			}
+			endPairs(t, []*pair{pb}, rootB)
+		})
 	}
 }

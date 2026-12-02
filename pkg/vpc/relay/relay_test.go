@@ -53,6 +53,11 @@ func TestNewRouter(t *testing.T) {
 		{name: "table write interval 0", cfg: relay.Config{Relay: ref, Target: target, Addresses: &vpctest.Addresses{}, TableWriteInterval: new(time.Duration(0))}},
 		{name: "negative table write interval", cfg: relay.Config{Relay: ref, Target: target, Addresses: &vpctest.Addresses{},
 			TableWriteInterval: new(-time.Millisecond)}, wantErr: true},
+		{name: "master key lifetime 1m", cfg: relay.Config{Relay: ref, Target: target, Addresses: &vpctest.Addresses{}, MasterKeyLifetime: time.Minute}},
+		{name: "master key lifetime 59s, below the least of 1m", cfg: relay.Config{Relay: ref, Target: target, Addresses: &vpctest.Addresses{},
+			MasterKeyLifetime: 59 * time.Second}, wantErr: true},
+		{name: "negative master key lifetime", cfg: relay.Config{Relay: ref, Target: target, Addresses: &vpctest.Addresses{},
+			MasterKeyLifetime: -time.Minute}, wantErr: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -99,6 +104,36 @@ func TestDataPlaneMetrics(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestMasterKeyMetrics runs a relay with the least master key lifetime. Its tick changes the master
+// key, and the metrics count the change and no forced delete.
+func TestMasterKeyMetrics(t *testing.T) {
+	t.Parallel()
+	r, err := relay.NewRouter(relay.Config{Relay: &dpv1.RelayRef{Id: relayID}, Target: dp.New(noSend{}, aead.GCM{}),
+		Addresses: &vpctest.Addresses{}, MasterKeyLifetime: relay.MinMasterKeyLifetime})
+	require.NoError(t, err)
+	for _, name := range []string{"apoxy_vpc_relay_master_key_rotations_total", "apoxy_vpc_relay_master_key_forced_deletes_total"} {
+		n, ok := metric(t, r, name)
+		require.True(t, ok, "the series of %s", name)
+		assert.Zero(t, n, name)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = r.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	require.Eventually(t, func() bool {
+		n, _ := metric(t, r, "apoxy_vpc_relay_master_key_rotations_total")
+		return n >= 1
+	}, relay.MinMasterKeyLifetime+5*time.Second, 100*time.Millisecond, "the relay did not change its master key")
+	n, _ := metric(t, r, "apoxy_vpc_relay_master_key_forced_deletes_total")
+	assert.Zero(t, n, "forced deletes")
 }
 
 // sampleTarget is a data plane that records the load samples of the key engine.

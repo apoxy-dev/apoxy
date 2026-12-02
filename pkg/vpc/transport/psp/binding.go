@@ -6,6 +6,7 @@
 package psp
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -21,7 +22,9 @@ import (
 	"github.com/apoxy-dev/softpsp/engine"
 	"github.com/apoxy-dev/softpsp/keys"
 	pspwire "github.com/apoxy-dev/softpsp/psp"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/quic-go/quic-go"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	vpcv1alpha1 "github.com/apoxy-dev/apoxy/api/vpc/v1alpha1"
 	"github.com/apoxy-dev/apoxy/pkg/vpc/p2p"
@@ -112,6 +115,9 @@ type Config struct {
 	// OnTrip gets each change of a breaker limit. The peer is nil for the QUIC
 	// data path. It must not block.
 	OnTrip func(*Peer, Trip)
+	// MasterKeyLifetime is the age at which Tick changes the master key of the receive SAs. Zero
+	// means keys.DefaultMasterLifetime.
+	MasterKeyLifetime time.Duration
 }
 
 // Binding is the data path of one VPC on one agent socket.
@@ -178,6 +184,9 @@ type Binding struct {
 	links   []*Link
 	peers   map[*keys.Peer]*Peer
 	readers [keys.MaxLanes]*quic.Transport // The read loops of lane sockets 1 and up.
+	keySeen keys.ReceiverStats             // The counts of recv that the metrics have.
+	overlap time.Duration                  // The time that the SAs of the old master key stay after a change.
+	oldEnd  time.Time                      // The end of the SAs of the old master key after the last change.
 
 	stats counters
 	load  laneLoad
@@ -221,7 +230,7 @@ func New(cfg Config) (*Binding, error) {
 	if err != nil {
 		return nil, err
 	}
-	recv, err := keys.NewReceiver(table, pspwire.AESGCM128)
+	recv, err := keys.NewReceiver(table, keys.ReceiverConfig{Version: pspwire.AESGCM128, MasterLifetime: cfg.MasterKeyLifetime})
 	if err != nil {
 		return nil, err
 	}
@@ -245,6 +254,8 @@ func New(cfg Config) (*Binding, error) {
 		ctx:    ctx,
 		cancel: cancel,
 		peers:  map[*keys.Peer]*Peer{},
+		// The receiver ends the SAs of the old master key V = min(L, M)/4 after a change.
+		overlap: min(table.Lifetime(), cmp.Or(cfg.MasterKeyLifetime, keys.DefaultMasterLifetime)) / 4,
 	}
 	b.ptb.rate.Store(tooBigRate)
 	b.slots.Store(new([]*peerconn.Conn))
@@ -351,6 +362,9 @@ func (b *Binding) pathMTU(quic bool) int {
 type Update struct {
 	Peer *Peer
 	keys.Request
+	// Ends is the end of the SAs that the Request replaces, or zero if it replaces none. The packets
+	// of the peer drop from that time until the peer applies the Request.
+	Ends time.Time
 }
 
 // Tick rekeys the due receive SAs and removes expired SAs, breaker limits and
@@ -363,6 +377,7 @@ func (b *Binding) Tick(now time.Time) ([]Update, []Head, error) {
 	b.send.Expire(now)
 	b.load.advance(now, &b.stats.txLanes)
 	b.mu.Lock()
+	b.countKeys(now)
 	var opened []*Peer
 	for _, p := range b.peers {
 		p.updateLanes()
@@ -374,7 +389,7 @@ func (b *Binding) Tick(now time.Time) ([]Update, []Head, error) {
 	for _, u := range ups {
 		if p := b.peers[u.Peer]; p != nil {
 			p.addRxSAs(u.SAs)
-			out = append(out, Update{Peer: p, Request: u.Request})
+			out = append(out, Update{Peer: p, Request: u.Request, Ends: u.Ends})
 		}
 	}
 	b.mu.Unlock()
@@ -387,9 +402,53 @@ func (b *Binding) Tick(now time.Time) ([]Update, []Head, error) {
 	return out, heads, err
 }
 
-// Rotate starts a new master key. It returns keys.ErrBusy while SAs of the previous key
-// are live.
-func (b *Binding) Rotate() error { return b.recv.Rotate() }
+// Rotate changes the master key at now, as Tick does at MasterKeyLifetime. The SAs of the old key
+// end soon after, and the next Ticks rekey them.
+func (b *Binding) Rotate(now time.Time) error {
+	err := b.recv.Rotate(now)
+	b.mu.Lock()
+	b.countKeys(now)
+	b.mu.Unlock()
+	return err
+}
+
+// OldKeyEnd returns the end of the SAs of the old master key after the last change, or zero when
+// that time is not after now.
+func (b *Binding) OldKeyEnd(now time.Time) time.Time {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !now.Before(b.oldEnd) {
+		return time.Time{}
+	}
+	return b.oldEnd
+}
+
+var (
+	keyRotations = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "apoxy_vpc_agent_master_key_rotations_total",
+		Help: "Changes of the master key of the receive SAs of the agent.",
+	})
+	keyForced = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "apoxy_vpc_agent_master_key_forced_deletes_total",
+		Help: "Receive SAs that a master key change deleted at once, because the SAs of the master key before it did not end yet.",
+	})
+)
+
+func init() {
+	metrics.Registry.MustRegister(keyRotations, keyForced)
+}
+
+// countKeys adds the master key changes and their forced deletes since the last call to the
+// metrics. b.mu must be held.
+func (b *Binding) countKeys(now time.Time) {
+	st := b.recv.Stats()
+	if st.Rotations != b.keySeen.Rotations {
+		b.oldEnd = now.Add(b.overlap)
+	}
+	keyRotations.Add(float64(st.Rotations - b.keySeen.Rotations))
+	keyForced.Add(float64(st.Forced - b.keySeen.Forced))
+	b.keySeen = st
+}
 
 // RemovePeer deletes the routes and then the SAs of p. Send the returned revoke to the peer.
 func (b *Binding) RemovePeer(p *Peer) keys.Request {

@@ -151,6 +151,15 @@ func stateLabel(state dpv1.AnnouncerState) string {
 var stateChangesDesc = prometheus.NewDesc("apoxy_vpc_relay_announcer_state_changes_total",
 	"State changes of the agent connections of this relay that have routes, by the new state.", []string{"state"}, nil)
 
+// The master key metrics count the changes of the master key of the relay SAs, and the relay SAs
+// that a change deleted at once because the SAs of the master key before it did not end yet.
+var (
+	keyRotationsDesc = prometheus.NewDesc("apoxy_vpc_relay_master_key_rotations_total",
+		"Changes of the master key of the receive SAs of the relay.", nil, nil)
+	keyForcedDesc = prometheus.NewDesc("apoxy_vpc_relay_master_key_forced_deletes_total",
+		"Receive SAs that a master key change deleted at once, because the SAs of the master key before it did not end yet.", nil, nil)
+)
+
 var _ prometheus.Collector = (*Router)(nil)
 
 // The trunk metrics have the relay name and the last relay ID of each member of the mesh. Many
@@ -281,10 +290,12 @@ func (r *Router) Describe(ch chan<- *prometheus.Desc) {
 	ch <- trunkBytesDesc
 	ch <- trunkDropsDesc
 	ch <- meshRTTDesc
+	ch <- keyRotationsDesc
+	ch <- keyForcedDesc
 }
 
 // Collect implements prometheus.Collector with the drop counters and the busy times of the data
-// plane, the state changes and the trunk metrics.
+// plane, the state changes, the master key metrics and the trunk metrics.
 func (r *Router) Collect(ch chan<- prometheus.Metric) {
 	drops := map[uint8]uint64{}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -306,6 +317,9 @@ func (r *Router) Collect(ch chan<- prometheus.Metric) {
 	for i := range r.stateChanges {
 		ch <- prometheus.MustNewConstMetric(stateChangesDesc, prometheus.CounterValue, float64(r.stateChanges[i].Load()), stateLabel(dpv1.AnnouncerState(i)))
 	}
+	ks := r.keys.recv.Stats()
+	ch <- prometheus.MustNewConstMetric(keyRotationsDesc, prometheus.CounterValue, float64(ks.Rotations))
+	ch <- prometheus.MustNewConstMetric(keyForcedDesc, prometheus.CounterValue, float64(ks.Forced))
 	r.collectTrunk(ctx, ch)
 }
 

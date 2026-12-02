@@ -69,24 +69,27 @@ type session struct {
 	waitRev                  uint64
 	waiting, ackOK, routesOK bool
 
-	mode          dp.Mode
-	reason        dp.FallbackReason
-	attempt       uint64      // The last attempt to change to PSP mode.
-	att           *pspAttempt // The attempt that runs, or nil.
-	probeID       uint64      // The probe that runs; an older result is stale.
-	probing       bool
-	pending       *probeResult // A probe result that came before the attach.
-	passes        int
-	wait          time.Duration
-	retry         *time.Timer
-	seen          netip.AddrPort // The address of the agent socket that the relay sees.
-	counter       uint64         // The counter of the last path probe packet.
-	chk           *check
-	checks        map[*check]bool
-	lanes         int // Send lanes: the lane ports that the relay took, plus 1.
-	laneTk        *time.Ticker
-	renewRefusals int
-	staleOffers   int
+	mode        dp.Mode
+	reason      dp.FallbackReason
+	attempt     uint64      // The last attempt to change to PSP mode.
+	att         *pspAttempt // The attempt that runs, or nil.
+	probeID     uint64      // The probe that runs; an older result is stale.
+	probing     bool
+	pending     *probeResult // A probe result that came before the attach.
+	passes      int
+	wait        time.Duration
+	retry       *time.Timer
+	seen        netip.AddrPort // The address of the agent socket that the relay sees.
+	counter     uint64         // The counter of the last path probe packet.
+	chk         *check
+	checks      map[*check]bool
+	lanes       int // Send lanes: the lane ports that the relay took, plus 1.
+	laneTk      *time.Ticker
+	renew       *renewal    // The renewal that the relay did not take yet, or nil.
+	renewCalls  uint64      // The Rekey calls of the renewals.
+	renewT      *time.Timer // The wait before the next try of renew.
+	renewEnd    *time.Timer // The end of renew: the session ends.
+	staleOffers int
 
 	extras  map[string]*extra // By name.
 	byID    map[string]*extra
@@ -149,6 +152,13 @@ func (s *session) run() {
 			s.probeAgain()
 		case <-s.attTimer():
 			s.failAttempt(errors.New("wait for the relay SAs: time is up"))
+		case <-timerC(s.renewT):
+			s.renewAgain()
+		case <-timerC(s.renewEnd):
+			s.renewEnd = nil
+			if s.renew != nil {
+				s.renewEnded()
+			}
 		case <-tickerC(s.laneTk):
 			b, to := s.b, s.d.relayAddr
 			s.write(func() { b.KeepLanes(to) })
@@ -283,6 +293,7 @@ func (s *session) end(err error) {
 		s.att = nil
 	}
 	s.stopLanes()
+	s.stopRenew()
 }
 
 func (s *session) handle(m any) {

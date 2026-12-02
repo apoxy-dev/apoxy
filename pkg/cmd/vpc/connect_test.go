@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/dpeckett/network"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	configv1alpha1 "github.com/apoxy-dev/apoxy/api/config/v1alpha1"
 	"github.com/apoxy-dev/apoxy/build"
@@ -312,6 +313,28 @@ func TestDirectPaths(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.want, directPaths(tc.cfg))
+		})
+	}
+}
+
+// TestMasterKeyLifetime checks the master key lifetime that the agent gets from the CLI config.
+func TestMasterKeyLifetime(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  *configv1alpha1.Config
+		want time.Duration
+	}{
+		{name: "no config"},
+		{name: "masterKeyLifetime omitted", cfg: &configv1alpha1.Config{VPC: &configv1alpha1.VPCConfig{}}},
+		{
+			name: "masterKeyLifetime 1m",
+			cfg:  &configv1alpha1.Config{VPC: &configv1alpha1.VPCConfig{MasterKeyLifetime: &metav1.Duration{Duration: time.Minute}}},
+			want: time.Minute,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, masterKeyLifetime(tc.cfg))
 		})
 	}
 }
