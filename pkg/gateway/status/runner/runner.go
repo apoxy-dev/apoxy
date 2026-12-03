@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"log/slog"
 
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/types"
@@ -13,7 +14,6 @@ import (
 	gatewayv1alpha2 "github.com/apoxy-dev/apoxy/api/gateway/v1alpha2"
 	"github.com/apoxy-dev/apoxy/pkg/gateway/gatewayapi/status"
 	"github.com/apoxy-dev/apoxy/pkg/gateway/message"
-	"github.com/apoxy-dev/apoxy/pkg/log"
 )
 
 // Config is the status runner configuration.
@@ -37,7 +37,7 @@ func New(cfg *Config) *Runner {
 // Start starts the status runner.
 func (r *Runner) Start(ctx context.Context) error {
 	// Convert slog.Logger to logr.Logger for the UpdateHandler
-	logger := logr.FromSlogHandler(log.DefaultLogger.Handler())
+	logger := logr.FromSlogHandler(slog.Default().Handler())
 
 	// Create and start the UpdateHandler
 	updateHandler := status.NewUpdateHandler(logger, r.Client)
@@ -57,7 +57,7 @@ func (r *Runner) Start(ctx context.Context) error {
 	// Subscribe to UDPRoute status updates
 	go r.subscribeToUDPRouteStatuses(ctx)
 
-	log.Infof("Started status runner")
+	slog.Info("Started status runner")
 	return nil
 }
 
@@ -70,20 +70,32 @@ func (r *Runner) subscribeToGatewayStatuses(ctx context.Context) {
 				return
 			}
 
-			log.DefaultLogger.Debug("Received gateway status update", "key", update.Key)
+			slog.Debug("Received gateway status update", "key", update.Key)
 
 			// Send status update to the handler
 			r.statusUpdater.Send(status.Update{
 				NamespacedName: update.Key,
 				Resource:       &gatewayv1.Gateway{},
-				Mutator: status.MutatorFunc(func(obj client.Object) client.Object {
-					gw := obj.(*gatewayv1.Gateway)
-					gw.Status.GatewayStatus = *update.Value
-					return gw
-				}),
+				Mutator:        gatewayStatusMutator(update.Value),
 			})
 		},
 	)
+}
+
+// gatewayStatusMutator writes the translator status s on a Gateway.
+func gatewayStatusMutator(s *gwapiv1.GatewayStatus) status.MutatorFunc {
+	return func(obj client.Object) client.Object {
+		gw := obj.(*gatewayv1.Gateway)
+		addrs := gw.Status.Addresses
+		gw.Status.GatewayStatus = *s
+		// The translator does not set addresses. Its result has the addresses
+		// of an older read, so an empty result would delete the addresses
+		// that another writer set.
+		if len(gw.Status.Addresses) == 0 {
+			gw.Status.Addresses = addrs
+		}
+		return gw
+	}
 }
 
 func (r *Runner) subscribeToHTTPRouteStatuses(ctx context.Context) {
@@ -95,7 +107,7 @@ func (r *Runner) subscribeToHTTPRouteStatuses(ctx context.Context) {
 				return
 			}
 
-			log.DefaultLogger.Debug("Received HTTPRoute status update", "key", update.Key)
+			slog.Debug("Received HTTPRoute status update", "key", update.Key)
 
 			r.statusUpdater.Send(status.Update{
 				NamespacedName: update.Key,
@@ -119,7 +131,7 @@ func (r *Runner) subscribeToGRPCRouteStatuses(ctx context.Context) {
 				return
 			}
 
-			log.DefaultLogger.Debug("Received GRPCRoute status update", "key", update.Key)
+			slog.Debug("Received GRPCRoute status update", "key", update.Key)
 
 			r.statusUpdater.Send(status.Update{
 				NamespacedName: update.Key,
@@ -143,7 +155,7 @@ func (r *Runner) subscribeToTLSRouteStatuses(ctx context.Context) {
 				return
 			}
 
-			log.DefaultLogger.Debug("Received TLSRoute status update", "key", update.Key)
+			slog.Debug("Received TLSRoute status update", "key", update.Key)
 
 			r.statusUpdater.Send(status.Update{
 				NamespacedName: update.Key,
@@ -167,7 +179,7 @@ func (r *Runner) subscribeToTCPRouteStatuses(ctx context.Context) {
 				return
 			}
 
-			log.DefaultLogger.Debug("Received TCPRoute status update", "key", update.Key)
+			slog.Debug("Received TCPRoute status update", "key", update.Key)
 
 			r.statusUpdater.Send(status.Update{
 				NamespacedName: update.Key,
@@ -191,7 +203,7 @@ func (r *Runner) subscribeToUDPRouteStatuses(ctx context.Context) {
 				return
 			}
 
-			log.DefaultLogger.Debug("Received UDPRoute status update", "key", update.Key)
+			slog.Debug("Received UDPRoute status update", "key", update.Key)
 
 			r.statusUpdater.Send(status.Update{
 				NamespacedName: update.Key,
