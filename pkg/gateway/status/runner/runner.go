@@ -86,14 +86,12 @@ func (r *Runner) subscribeToGatewayStatuses(ctx context.Context) {
 func gatewayStatusMutator(s *gwapiv1.GatewayStatus) status.MutatorFunc {
 	return func(obj client.Object) client.Object {
 		gw := obj.(*gatewayv1.Gateway)
+		// The translator does not compute addresses: its result holds the
+		// addresses of the Gateway it read earlier. Another writer owns them,
+		// so keep the current value.
 		addrs := gw.Status.Addresses
 		gw.Status.GatewayStatus = *s
-		// The translator does not set addresses. Its result has the addresses
-		// of an older read, so an empty result would delete the addresses
-		// that another writer set.
-		if len(gw.Status.Addresses) == 0 {
-			gw.Status.Addresses = addrs
-		}
+		gw.Status.Addresses = addrs
 		return gw
 	}
 }

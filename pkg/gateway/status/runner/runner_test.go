@@ -50,10 +50,10 @@ func TestGatewayStatusMutator(t *testing.T) {
 			},
 		},
 		{
-			name:       "result with addresses replaces current addresses",
+			name:       "stale addresses in result do not replace current addresses",
 			current:    gwapiv1.GatewayStatus{Addresses: addrs("192.0.2.1")},
 			translated: gwapiv1.GatewayStatus{Addresses: addrs("198.51.100.1"), Conditions: accepted},
-			want:       gwapiv1.GatewayStatus{Addresses: addrs("198.51.100.1"), Conditions: accepted},
+			want:       gwapiv1.GatewayStatus{Addresses: addrs("192.0.2.1"), Conditions: accepted},
 		},
 		{
 			name:       "no addresses on either side",
