@@ -1726,6 +1726,10 @@ func (t *Translator) processBackendDestinationSetting(backendRef gwapiv1.Backend
 			UseSystemTrustStore: true,
 		}
 	}
+	if ds.TLS != nil && backend.Spec.TLS != nil &&
+		backend.Spec.TLS.KeyExchange == v1alpha2.BackendTLSKeyExchangeClassical {
+		ds.TLS.ECDHCurves = ir.ClassicalTLSECDHCurves()
+	}
 
 	return &ds, nil
 }

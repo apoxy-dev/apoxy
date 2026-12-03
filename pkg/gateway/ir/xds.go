@@ -1841,6 +1841,26 @@ type TLSUpstreamConfig struct {
 	SNI                 string            `json:"sni,omitempty" yaml:"sni,omitempty"`
 	UseSystemTrustStore bool              `json:"useSystemTrustStore,omitempty" yaml:"useSystemTrustStore,omitempty"`
 	CACertificate       *TLSCACertificate `json:"caCertificate,omitempty" yaml:"caCertificate,omitempty"`
+	// ECDHCurves are the key exchange groups that the proxy sends to the
+	// upstream. Empty means DefaultTLSECDHCurves.
+	ECDHCurves []string `json:"ecdhCurves,omitempty" yaml:"ecdhCurves,omitempty"`
+}
+
+// DefaultTLSECDHCurves returns the key exchange groups for each TLS connection
+// that the proxy accepts or makes, unless a Backend selects other groups.
+// X25519MLKEM768 is the hybrid post-quantum group and comes first. The
+// classical groups are for peers that do not support it, and for TLS 1.2,
+// where a post-quantum group cannot be used. As a client, BoringSSL sends key
+// shares for X25519MLKEM768 and X25519 only in the first ClientHello.
+func DefaultTLSECDHCurves() []string {
+	return []string{"X25519MLKEM768", "X25519", "P-256", "P-384"}
+}
+
+// ClassicalTLSECDHCurves returns the key exchange groups for a Backend that
+// selects the classical key exchange. The list has no post-quantum group, so
+// the ClientHello has no large post-quantum key share.
+func ClassicalTLSECDHCurves() []string {
+	return []string{"X25519", "P-256", "P-384"}
 }
 
 // DestinationFilters contains HTTP filters that will be used with the DestinationSetting.

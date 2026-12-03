@@ -1733,6 +1733,10 @@
             "description": "Protocol defines a protocol to use for the backend.",
             "type": "string",
             "default": ""
+          },
+          "tls": {
+            "description": "TLS configures the TLS connection to the backend. It applies only when Protocol is \"tls\" or \"h2\".",
+            "$ref": "#/components/schemas/com.github.apoxy-dev.apoxy.api.core.v1alpha.BackendTLS"
           }
         }
       },
@@ -1749,6 +1753,21 @@
               "type"
             ],
             "x-kubernetes-list-type": "map"
+          }
+        }
+      },
+      "com.github.apoxy-dev.apoxy.api.core.v1alpha.BackendTLS": {
+        "description": "BackendTLS configures the TLS connection to a backend.",
+        "type": "object",
+        "properties": {
+          "keyExchange": {
+            "description": "KeyExchange selects the key exchange groups that the proxy sends to the backend. Empty is the same as \"PostQuantum\".\n\nPossible enum values:\n - `\"\"` is the same as BackendTLSKeyExchangePostQuantum.\n - `\"Classical\"` sends only the classical groups X25519, P-256 and P-384, with no post-quantum group. Use it for a backend that fails the handshake with the large ClientHello of the default value, for example a backend that does not accept a ClientHello that spans more than one TCP segment. The connection is then not protected against a quantum computer.\n - `\"PostQuantum\"` sends the hybrid post-quantum group X25519MLKEM768 first, then the classical groups X25519, P-256 and P-384. This is the default. A backend that does not support X25519MLKEM768 connects with a classical group.",
+            "type": "string",
+            "enum": [
+              "",
+              "Classical",
+              "PostQuantum"
+            ]
           }
         }
       },
@@ -2572,6 +2591,10 @@
             "description": "Protocol defines a protocol to use for the backend.",
             "type": "string",
             "default": ""
+          },
+          "tls": {
+            "description": "TLS configures the TLS connection to the backend. It applies only when Protocol is \"tls\" or \"h2\".",
+            "$ref": "#/components/schemas/com.github.apoxy-dev.apoxy.api.core.v1alpha2.BackendTLS"
           }
         }
       },
@@ -2588,6 +2611,21 @@
               "type"
             ],
             "x-kubernetes-list-type": "map"
+          }
+        }
+      },
+      "com.github.apoxy-dev.apoxy.api.core.v1alpha2.BackendTLS": {
+        "description": "BackendTLS configures the TLS connection to a backend.",
+        "type": "object",
+        "properties": {
+          "keyExchange": {
+            "description": "KeyExchange selects the key exchange groups that the proxy sends to the backend. Empty is the same as \"PostQuantum\".\n\nPossible enum values:\n - `\"\"` is the same as BackendTLSKeyExchangePostQuantum.\n - `\"Classical\"` sends only the classical groups X25519, P-256 and P-384, with no post-quantum group. Use it for a backend that fails the handshake with the large ClientHello of the default value, for example a backend that does not accept a ClientHello that spans more than one TCP segment. The connection is then not protected against a quantum computer.\n - `\"PostQuantum\"` sends the hybrid post-quantum group X25519MLKEM768 first, then the classical groups X25519, P-256 and P-384. This is the default. A backend that does not support X25519MLKEM768 connects with a classical group.",
+            "type": "string",
+            "enum": [
+              "",
+              "Classical",
+              "PostQuantum"
+            ]
           }
         }
       },

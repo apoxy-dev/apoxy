@@ -22,6 +22,7 @@ func convertBackendSpecFromV1Alpha1ToV1Alpha2(in *BackendSpec) *v1alpha2.Backend
 		Endpoints:    endpoints,
 		DynamicProxy: convertDynamicProxySpecFromV1Alpha1ToV1Alpha2(in.DynamicProxy),
 		Protocol:     v1alpha2.BackendProto(in.Protocol),
+		TLS:          convertBackendTLSFromV1Alpha1ToV1Alpha2(in.TLS),
 	}
 }
 
@@ -43,6 +44,27 @@ func convertBackendSpecFromV1Alpha2ToV1Alpha1(in *v1alpha2.BackendSpec) *Backend
 		Endpoints:    endpoints,
 		DynamicProxy: convertDynamicProxySpecFromV1Alpha2ToV1Alpha1(in.DynamicProxy),
 		Protocol:     BackendProto(in.Protocol),
+		TLS:          convertBackendTLSFromV1Alpha2ToV1Alpha1(in.TLS),
+	}
+}
+
+// convertBackendTLSFromV1Alpha1ToV1Alpha2 converts a v1alpha BackendTLS to v1alpha2.
+func convertBackendTLSFromV1Alpha1ToV1Alpha2(in *BackendTLS) *v1alpha2.BackendTLS {
+	if in == nil {
+		return nil
+	}
+	return &v1alpha2.BackendTLS{
+		KeyExchange: v1alpha2.BackendTLSKeyExchange(in.KeyExchange),
+	}
+}
+
+// convertBackendTLSFromV1Alpha2ToV1Alpha1 converts a v1alpha2 BackendTLS to v1alpha.
+func convertBackendTLSFromV1Alpha2ToV1Alpha1(in *v1alpha2.BackendTLS) *BackendTLS {
+	if in == nil {
+		return nil
+	}
+	return &BackendTLS{
+		KeyExchange: BackendTLSKeyExchange(in.KeyExchange),
 	}
 }
 

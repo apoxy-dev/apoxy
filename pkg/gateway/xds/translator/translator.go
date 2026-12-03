@@ -834,12 +834,27 @@ func buildXdsUpstreamTLSCASecret(tlsConfig *ir.TLSUpstreamConfig) *tlsv3.Secret 
 	}
 }
 
+// buildUpstreamTLSParams returns the TLS parameters for each connection that
+// the proxy makes to an upstream. Envoy's client default maximum is TLS 1.2,
+// and the hybrid post-quantum group needs TLS 1.3. Empty curves means
+// ir.DefaultTLSECDHCurves.
+func buildUpstreamTLSParams(curves []string) *tlsv3.TlsParameters {
+	if len(curves) == 0 {
+		curves = ir.DefaultTLSECDHCurves()
+	}
+	return &tlsv3.TlsParameters{
+		TlsMaximumProtocolVersion: tlsv3.TlsParameters_TLSv1_3,
+		EcdhCurves:                slices.Clone(curves),
+	}
+}
+
 func buildXdsUpstreamTLSSocketWthCert(tlsConfig *ir.TLSUpstreamConfig) (*corev3.TransportSocket, error) {
 	var tlsCtx *tlsv3.UpstreamTlsContext
 
 	if tlsConfig.UseSystemTrustStore {
 		tlsCtx = &tlsv3.UpstreamTlsContext{
 			CommonTlsContext: &tlsv3.CommonTlsContext{
+				TlsParams: buildUpstreamTLSParams(tlsConfig.ECDHCurves),
 				ValidationContextType: &tlsv3.CommonTlsContext_ValidationContext{
 					ValidationContext: &tlsv3.CertificateValidationContext{
 						TrustedCa: &corev3.DataSource{
@@ -874,6 +889,7 @@ func buildXdsUpstreamTLSSocketWthCert(tlsConfig *ir.TLSUpstreamConfig) (*corev3.
 	} else {
 		tlsCtx = &tlsv3.UpstreamTlsContext{
 			CommonTlsContext: &tlsv3.CommonTlsContext{
+				TlsParams:                      buildUpstreamTLSParams(tlsConfig.ECDHCurves),
 				TlsCertificateSdsSecretConfigs: nil,
 				ValidationContextType: &tlsv3.CommonTlsContext_CombinedValidationContext{
 					CombinedValidationContext: &tlsv3.CommonTlsContext_CombinedCertificateValidationContext{

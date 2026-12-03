@@ -2151,6 +2151,11 @@ func (in *TLSUpstreamConfig) DeepCopyInto(out *TLSUpstreamConfig) {
 		*out = new(TLSCACertificate)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.ECDHCurves != nil {
+		in, out := &in.ECDHCurves, &out.ECDHCurves
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	return
 }
 

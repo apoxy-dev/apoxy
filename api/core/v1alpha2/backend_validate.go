@@ -10,7 +10,6 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
-	"github.com/apoxy-dev/apoxy/api/resource"
 	"github.com/apoxy-dev/apoxy/api/resource/resourcestrategy"
 )
 
@@ -30,18 +29,10 @@ func (r *Backend) Validate(ctx context.Context) field.ErrorList {
 	return r.validate()
 }
 
-func (r *Backend) ValidateUpdate(ctx context.Context, obj runtime.Object) field.ErrorList {
-	b := &Backend{}
-	// XXX: Conversion needs to happen in apiserver-runtime before validation hooks are called.
-	if mv, ok := obj.(resource.MultiVersionObject); ok {
-		mv.ConvertToStorageVersion(b)
-	} else if b, ok = obj.(*Backend); !ok {
-		return field.ErrorList{
-			field.Invalid(field.NewPath("kind"), obj.GetObjectKind().GroupVersionKind().Kind, "expected Backend"),
-		}
-	}
-
-	return b.validate()
+// ValidateUpdate validates the new object. The API server calls it on the new
+// object and gives the old object as the argument.
+func (r *Backend) ValidateUpdate(ctx context.Context, _ runtime.Object) field.ErrorList {
+	return r.validate()
 }
 
 func (r *Backend) validate() field.ErrorList {
@@ -68,5 +59,25 @@ func (r *Backend) validate() field.ErrorList {
 		}
 	}
 
+	errs = append(errs, r.validateTLS()...)
+
+	return errs
+}
+
+func (r *Backend) validateTLS() field.ErrorList {
+	if r.Spec.TLS == nil {
+		return nil
+	}
+	errs := field.ErrorList{}
+	path := field.NewPath("spec", "tls")
+	if r.Spec.Protocol != BackendProtoTLS && r.Spec.Protocol != BackendProtoH2 {
+		errs = append(errs, field.Forbidden(path, `tls applies only when protocol is "tls" or "h2"`))
+	}
+	switch r.Spec.TLS.KeyExchange {
+	case BackendTLSKeyExchangeDefault, BackendTLSKeyExchangePostQuantum, BackendTLSKeyExchangeClassical:
+	default:
+		errs = append(errs, field.NotSupported(path.Child("keyExchange"), r.Spec.TLS.KeyExchange,
+			[]BackendTLSKeyExchange{BackendTLSKeyExchangeDefault, BackendTLSKeyExchangePostQuantum, BackendTLSKeyExchangeClassical}))
+	}
 	return errs
 }

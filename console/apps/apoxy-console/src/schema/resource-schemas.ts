@@ -1251,12 +1251,28 @@ export const RESOURCE_SCHEMAS: Record<string, JSONSchema> = {
           },
           "protocol": {
             "type": "string"
+          },
+          "tls": {
+            "$ref": "com.github.apoxy-dev.apoxy.api.core.v1alpha.BackendTLS"
           }
         },
         "required": [
           "endpoints",
           "protocol"
         ],
+        "type": "object"
+      },
+      "com.github.apoxy-dev.apoxy.api.core.v1alpha.BackendTLS": {
+        "properties": {
+          "keyExchange": {
+            "enum": [
+              "",
+              "Classical",
+              "PostQuantum"
+            ],
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "com.github.apoxy-dev.apoxy.api.core.v1alpha.DynamicProxyDnsCacheConfig": {
@@ -1535,12 +1551,28 @@ export const RESOURCE_SCHEMAS: Record<string, JSONSchema> = {
           },
           "protocol": {
             "type": "string"
+          },
+          "tls": {
+            "$ref": "com.github.apoxy-dev.apoxy.api.core.v1alpha2.BackendTLS"
           }
         },
         "required": [
           "endpoints",
           "protocol"
         ],
+        "type": "object"
+      },
+      "com.github.apoxy-dev.apoxy.api.core.v1alpha2.BackendTLS": {
+        "properties": {
+          "keyExchange": {
+            "enum": [
+              "",
+              "Classical",
+              "PostQuantum"
+            ],
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "com.github.apoxy-dev.apoxy.api.core.v1alpha2.DynamicProxyDnsCacheConfig": {

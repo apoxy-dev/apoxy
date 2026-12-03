@@ -115,6 +115,13 @@
             filename: /certs/tls.crt
           privateKey:
             filename: /certs/tls.key
+        tlsParams:
+          ecdhCurves:
+          - X25519MLKEM768
+          - X25519
+          - P-256
+          - P-384
+          tlsMaximumProtocolVersion: TLSv1_3
         validationContext:
           trustedCa:
             filename: /certs/ca.crt

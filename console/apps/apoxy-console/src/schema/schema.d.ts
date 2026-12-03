@@ -877,10 +877,25 @@ export interface components {
              * @default
              */
             protocol: string;
+            /** @description TLS configures the TLS connection to the backend. It applies only when Protocol is "tls" or "h2". */
+            tls?: components["schemas"]["com.github.apoxy-dev.apoxy.api.core.v1alpha.BackendTLS"];
         };
         "com.github.apoxy-dev.apoxy.api.core.v1alpha.BackendStatus": {
             /** @description Conditions describe the current conditions of the Backend. */
             conditions?: components["schemas"]["io.k8s.apimachinery.pkg.apis.meta.v1.Condition"][];
+        };
+        /** @description BackendTLS configures the TLS connection to a backend. */
+        "com.github.apoxy-dev.apoxy.api.core.v1alpha.BackendTLS": {
+            /**
+             * @description KeyExchange selects the key exchange groups that the proxy sends to the backend. Empty is the same as "PostQuantum".
+             *
+             *     Possible enum values:
+             *      - `""` is the same as BackendTLSKeyExchangePostQuantum.
+             *      - `"Classical"` sends only the classical groups X25519, P-256 and P-384, with no post-quantum group. Use it for a backend that fails the handshake with the large ClientHello of the default value, for example a backend that does not accept a ClientHello that spans more than one TCP segment. The connection is then not protected against a quantum computer.
+             *      - `"PostQuantum"` sends the hybrid post-quantum group X25519MLKEM768 first, then the classical groups X25519, P-256 and P-384. This is the default. A backend that does not support X25519MLKEM768 connects with a classical group.
+             * @enum {string}
+             */
+            keyExchange?: "" | "Classical" | "PostQuantum";
         };
         /** @description CloudMonitoringIntegration configures integration with cloud monitoring and observability platforms. */
         "com.github.apoxy-dev.apoxy.api.core.v1alpha.CloudMonitoringIntegration": {
@@ -1279,10 +1294,25 @@ export interface components {
              * @default
              */
             protocol: string;
+            /** @description TLS configures the TLS connection to the backend. It applies only when Protocol is "tls" or "h2". */
+            tls?: components["schemas"]["com.github.apoxy-dev.apoxy.api.core.v1alpha2.BackendTLS"];
         };
         "com.github.apoxy-dev.apoxy.api.core.v1alpha2.BackendStatus": {
             /** @description Conditions describe the current conditions of the Backend. */
             conditions?: components["schemas"]["io.k8s.apimachinery.pkg.apis.meta.v1.Condition"][];
+        };
+        /** @description BackendTLS configures the TLS connection to a backend. */
+        "com.github.apoxy-dev.apoxy.api.core.v1alpha2.BackendTLS": {
+            /**
+             * @description KeyExchange selects the key exchange groups that the proxy sends to the backend. Empty is the same as "PostQuantum".
+             *
+             *     Possible enum values:
+             *      - `""` is the same as BackendTLSKeyExchangePostQuantum.
+             *      - `"Classical"` sends only the classical groups X25519, P-256 and P-384, with no post-quantum group. Use it for a backend that fails the handshake with the large ClientHello of the default value, for example a backend that does not accept a ClientHello that spans more than one TCP segment. The connection is then not protected against a quantum computer.
+             *      - `"PostQuantum"` sends the hybrid post-quantum group X25519MLKEM768 first, then the classical groups X25519, P-256 and P-384. This is the default. A backend that does not support X25519MLKEM768 connects with a classical group.
+             * @enum {string}
+             */
+            keyExchange?: "" | "Classical" | "PostQuantum";
         };
         /** @description CloudMonitoringIntegration configures integration with cloud monitoring and observability platforms. */
         "com.github.apoxy-dev.apoxy.api.core.v1alpha2.CloudMonitoringIntegration": {

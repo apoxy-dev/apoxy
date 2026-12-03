@@ -12,6 +12,7 @@ import (
 	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	dfpclusterv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/clusters/dynamic_forward_proxy/v3"
 	dfpfilterv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/dynamic_forward_proxy/v3"
+	tlsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
 	httpv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/upstreams/http/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -71,6 +72,7 @@ func TestCreateDynamicForwardProxyCluster_ProtocolOptions(t *testing.T) {
 		wantTypedOps bool // expect typed_extension_protocol_options on the cluster
 		wantHTTP2    bool
 		wantTLS      bool
+		wantCurves   []string
 	}{
 		{
 			// Exact production repro: dfp-backend-0e058897, protocol h2, v4_only.
@@ -82,6 +84,7 @@ func TestCreateDynamicForwardProxyCluster_ProtocolOptions(t *testing.T) {
 			wantTypedOps: true,
 			wantHTTP2:    true,
 			wantTLS:      true,
+			wantCurves:   []string{"X25519MLKEM768", "X25519", "P-256", "P-384"},
 		},
 		{
 			// h2c (cleartext HTTP/2) is also rejected by the same Envoy check once
@@ -121,6 +124,20 @@ func TestCreateDynamicForwardProxyCluster_ProtocolOptions(t *testing.T) {
 			wantTypedOps: false,
 			wantHTTP2:    false,
 			wantTLS:      true,
+			wantCurves:   []string{"X25519MLKEM768", "X25519", "P-256", "P-384"},
+		},
+		{
+			// The DFP cluster of a Backend with spec.tls.keyExchange: Classical
+			// must send only the classical groups.
+			name:         "tls-classical-key-exchange",
+			clusterName:  "dfp-backend-classical",
+			protocol:     ir.HTTP,
+			family:       ir.Auto,
+			tls:          &ir.TLSUpstreamConfig{UseSystemTrustStore: true, ECDHCurves: ir.ClassicalTLSECDHCurves()},
+			wantTypedOps: false,
+			wantHTTP2:    false,
+			wantTLS:      true,
+			wantCurves:   []string{"X25519", "P-256", "P-384"},
 		},
 	}
 
@@ -136,6 +153,12 @@ func TestCreateDynamicForwardProxyCluster_ProtocolOptions(t *testing.T) {
 
 			if tc.wantTLS {
 				require.NotNil(t, cluster.TransportSocket, "expected upstream TLS transport socket")
+				var tlsCtx tlsv3.UpstreamTlsContext
+				require.NoError(t, cluster.TransportSocket.GetTypedConfig().UnmarshalTo(&tlsCtx))
+				params := tlsCtx.GetCommonTlsContext().GetTlsParams()
+				require.NotNil(t, params, "expected TLS parameters on the DFP TLS socket")
+				assert.Equal(t, tlsv3.TlsParameters_TLSv1_3, params.GetTlsMaximumProtocolVersion())
+				assert.Equal(t, tc.wantCurves, params.GetEcdhCurves())
 			} else {
 				assert.Nil(t, cluster.TransportSocket, "did not expect TLS transport socket")
 			}

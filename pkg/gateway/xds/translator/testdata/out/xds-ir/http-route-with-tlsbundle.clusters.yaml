@@ -41,5 +41,12 @@
               sdsConfig:
                 ads: {}
                 resourceApiVersion: V3
+          tlsParams:
+            ecdhCurves:
+            - X25519MLKEM768
+            - X25519
+            - P-256
+            - P-384
+            tlsMaximumProtocolVersion: TLSv1_3
         sni: example.com
   type: EDS

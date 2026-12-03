@@ -12,6 +12,7 @@ const schema: JSONSchema = {
       required: ['mode'],
       properties: {
         mode: { type: 'string', enum: ['http', 'tcp'] },
+        keyExchange: { type: 'string', enum: ['', 'Classical', 'PostQuantum'] },
         enabled: { type: 'boolean' },
         replicas: { type: 'integer' },
         listener: { $ref: 'Listener' },
@@ -77,6 +78,10 @@ describe('completeYaml — keys', () => {
 describe('completeYaml — values', () => {
   it('offers enum values after `key: `', () => {
     expect(labels('spec:\n  mode: |')).toEqual(['http', 'tcp'])
+  })
+
+  it('does not offer an empty enum value', () => {
+    expect(labels('spec:\n  keyExchange: |')).toEqual(['Classical', 'PostQuantum'])
   })
 
   it('offers true/false for a boolean field', () => {

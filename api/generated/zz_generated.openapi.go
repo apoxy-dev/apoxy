@@ -106,6 +106,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		"github.com/apoxy-dev/apoxy/api/core/v1alpha.BackendList":                          schema_apoxy_api_core_v1alpha_BackendList(ref),
 		"github.com/apoxy-dev/apoxy/api/core/v1alpha.BackendSpec":                          schema_apoxy_api_core_v1alpha_BackendSpec(ref),
 		"github.com/apoxy-dev/apoxy/api/core/v1alpha.BackendStatus":                        schema_apoxy_api_core_v1alpha_BackendStatus(ref),
+		"github.com/apoxy-dev/apoxy/api/core/v1alpha.BackendTLS":                           schema_apoxy_api_core_v1alpha_BackendTLS(ref),
 		"github.com/apoxy-dev/apoxy/api/core/v1alpha.CloudMonitoringIntegration":           schema_apoxy_api_core_v1alpha_CloudMonitoringIntegration(ref),
 		"github.com/apoxy-dev/apoxy/api/core/v1alpha.CloudMonitoringIntegrationList":       schema_apoxy_api_core_v1alpha_CloudMonitoringIntegrationList(ref),
 		"github.com/apoxy-dev/apoxy/api/core/v1alpha.CloudMonitoringIntegrationSpec":       schema_apoxy_api_core_v1alpha_CloudMonitoringIntegrationSpec(ref),
@@ -144,6 +145,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		"github.com/apoxy-dev/apoxy/api/core/v1alpha2.BackendList":                         schema_apoxy_api_core_v1alpha2_BackendList(ref),
 		"github.com/apoxy-dev/apoxy/api/core/v1alpha2.BackendSpec":                         schema_apoxy_api_core_v1alpha2_BackendSpec(ref),
 		"github.com/apoxy-dev/apoxy/api/core/v1alpha2.BackendStatus":                       schema_apoxy_api_core_v1alpha2_BackendStatus(ref),
+		"github.com/apoxy-dev/apoxy/api/core/v1alpha2.BackendTLS":                          schema_apoxy_api_core_v1alpha2_BackendTLS(ref),
 		"github.com/apoxy-dev/apoxy/api/core/v1alpha2.CloudMonitoringIntegration":          schema_apoxy_api_core_v1alpha2_CloudMonitoringIntegration(ref),
 		"github.com/apoxy-dev/apoxy/api/core/v1alpha2.CloudMonitoringIntegrationList":      schema_apoxy_api_core_v1alpha2_CloudMonitoringIntegrationList(ref),
 		"github.com/apoxy-dev/apoxy/api/core/v1alpha2.CloudMonitoringIntegrationSpec":      schema_apoxy_api_core_v1alpha2_CloudMonitoringIntegrationSpec(ref),
@@ -3786,12 +3788,18 @@ func schema_apoxy_api_core_v1alpha_BackendSpec(ref common.ReferenceCallback) com
 							Format:      "",
 						},
 					},
+					"tls": {
+						SchemaProps: spec.SchemaProps{
+							Description: "TLS configures the TLS connection to the backend. It applies only when Protocol is \"tls\" or \"h2\".",
+							Ref:         ref("github.com/apoxy-dev/apoxy/api/core/v1alpha.BackendTLS"),
+						},
+					},
 				},
 				Required: []string{"endpoints", "protocol"},
 			},
 		},
 		Dependencies: []string{
-			"github.com/apoxy-dev/apoxy/api/core/v1alpha.BackendEndpoint", "github.com/apoxy-dev/apoxy/api/core/v1alpha.DynamicProxySpec"},
+			"github.com/apoxy-dev/apoxy/api/core/v1alpha.BackendEndpoint", "github.com/apoxy-dev/apoxy/api/core/v1alpha.BackendTLS", "github.com/apoxy-dev/apoxy/api/core/v1alpha.DynamicProxySpec"},
 	}
 }
 
@@ -3827,6 +3835,27 @@ func schema_apoxy_api_core_v1alpha_BackendStatus(ref common.ReferenceCallback) c
 		},
 		Dependencies: []string{
 			"k8s.io/apimachinery/pkg/apis/meta/v1.Condition"},
+	}
+}
+
+func schema_apoxy_api_core_v1alpha_BackendTLS(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "BackendTLS configures the TLS connection to a backend.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"keyExchange": {
+						SchemaProps: spec.SchemaProps{
+							Description: "KeyExchange selects the key exchange groups that the proxy sends to the backend. Empty is the same as \"PostQuantum\".\n\nPossible enum values:\n - `\"\"` is the same as BackendTLSKeyExchangePostQuantum.\n - `\"Classical\"` sends only the classical groups X25519, P-256 and P-384, with no post-quantum group. Use it for a backend that fails the handshake with the large ClientHello of the default value, for example a backend that does not accept a ClientHello that spans more than one TCP segment. The connection is then not protected against a quantum computer.\n - `\"PostQuantum\"` sends the hybrid post-quantum group X25519MLKEM768 first, then the classical groups X25519, P-256 and P-384. This is the default. A backend that does not support X25519MLKEM768 connects with a classical group.",
+							Type:        []string{"string"},
+							Format:      "",
+							Enum:        []interface{}{"", "Classical", "PostQuantum"},
+						},
+					},
+				},
+			},
+		},
 	}
 }
 
@@ -5321,12 +5350,18 @@ func schema_apoxy_api_core_v1alpha2_BackendSpec(ref common.ReferenceCallback) co
 							Format:      "",
 						},
 					},
+					"tls": {
+						SchemaProps: spec.SchemaProps{
+							Description: "TLS configures the TLS connection to the backend. It applies only when Protocol is \"tls\" or \"h2\".",
+							Ref:         ref("github.com/apoxy-dev/apoxy/api/core/v1alpha2.BackendTLS"),
+						},
+					},
 				},
 				Required: []string{"endpoints", "protocol"},
 			},
 		},
 		Dependencies: []string{
-			"github.com/apoxy-dev/apoxy/api/core/v1alpha2.BackendEndpoint", "github.com/apoxy-dev/apoxy/api/core/v1alpha2.DynamicProxySpec"},
+			"github.com/apoxy-dev/apoxy/api/core/v1alpha2.BackendEndpoint", "github.com/apoxy-dev/apoxy/api/core/v1alpha2.BackendTLS", "github.com/apoxy-dev/apoxy/api/core/v1alpha2.DynamicProxySpec"},
 	}
 }
 
@@ -5362,6 +5397,27 @@ func schema_apoxy_api_core_v1alpha2_BackendStatus(ref common.ReferenceCallback) 
 		},
 		Dependencies: []string{
 			"k8s.io/apimachinery/pkg/apis/meta/v1.Condition"},
+	}
+}
+
+func schema_apoxy_api_core_v1alpha2_BackendTLS(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "BackendTLS configures the TLS connection to a backend.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"keyExchange": {
+						SchemaProps: spec.SchemaProps{
+							Description: "KeyExchange selects the key exchange groups that the proxy sends to the backend. Empty is the same as \"PostQuantum\".\n\nPossible enum values:\n - `\"\"` is the same as BackendTLSKeyExchangePostQuantum.\n - `\"Classical\"` sends only the classical groups X25519, P-256 and P-384, with no post-quantum group. Use it for a backend that fails the handshake with the large ClientHello of the default value, for example a backend that does not accept a ClientHello that spans more than one TCP segment. The connection is then not protected against a quantum computer.\n - `\"PostQuantum\"` sends the hybrid post-quantum group X25519MLKEM768 first, then the classical groups X25519, P-256 and P-384. This is the default. A backend that does not support X25519MLKEM768 connects with a classical group.",
+							Type:        []string{"string"},
+							Format:      "",
+							Enum:        []interface{}{"", "Classical", "PostQuantum"},
+						},
+					},
+				},
+			},
+		},
 	}
 }
 

@@ -59,6 +59,44 @@ type BackendSpec struct {
 
 	// Protocol defines a protocol to use for the backend.
 	Protocol BackendProto `json:"protocol"`
+
+	// TLS configures the TLS connection to the backend. It applies only when
+	// Protocol is "tls" or "h2".
+	// +optional
+	TLS *BackendTLS `json:"tls,omitempty"`
+}
+
+// BackendTLSKeyExchange selects the key exchange groups that the proxy sends
+// to the backend in the TLS handshake.
+// +kubebuilder:validation:Enum="";PostQuantum;Classical
+// +enum
+type BackendTLSKeyExchange string
+
+const (
+	// BackendTLSKeyExchangeDefault is the same as BackendTLSKeyExchangePostQuantum.
+	BackendTLSKeyExchangeDefault BackendTLSKeyExchange = ""
+
+	// BackendTLSKeyExchangePostQuantum sends the hybrid post-quantum group
+	// X25519MLKEM768 first, then the classical groups X25519, P-256 and P-384.
+	// This is the default. A backend that does not support X25519MLKEM768
+	// connects with a classical group.
+	BackendTLSKeyExchangePostQuantum BackendTLSKeyExchange = "PostQuantum"
+
+	// BackendTLSKeyExchangeClassical sends only the classical groups X25519,
+	// P-256 and P-384, with no post-quantum group. Use it for a backend that
+	// fails the handshake with the large ClientHello of the default value, for
+	// example a backend that does not accept a ClientHello that spans more than
+	// one TCP segment. The connection is then not protected against a quantum
+	// computer.
+	BackendTLSKeyExchangeClassical BackendTLSKeyExchange = "Classical"
+)
+
+// BackendTLS configures the TLS connection to a backend.
+type BackendTLS struct {
+	// KeyExchange selects the key exchange groups that the proxy sends to the
+	// backend. Empty is the same as "PostQuantum".
+	// +optional
+	KeyExchange BackendTLSKeyExchange `json:"keyExchange,omitempty"`
 }
 
 type BackendEndpoint struct {

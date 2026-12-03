@@ -86,6 +86,50 @@ func TestBackend_Validate(t *testing.T) {
 			wantField: "spec.endpoints.[0].ip",
 			wantType:  field.ErrorTypeInvalid,
 		},
+		{
+			name: "classical key exchange with tls protocol is valid",
+			spec: BackendSpec{
+				Endpoints: []BackendEndpoint{{FQDN: "example.com"}},
+				Protocol:  BackendProtoTLS,
+				TLS:       &BackendTLS{KeyExchange: BackendTLSKeyExchangeClassical},
+			},
+		},
+		{
+			name: "post-quantum key exchange with h2 protocol is valid",
+			spec: BackendSpec{
+				Endpoints: []BackendEndpoint{{FQDN: "example.com"}},
+				Protocol:  BackendProtoH2,
+				TLS:       &BackendTLS{KeyExchange: BackendTLSKeyExchangePostQuantum},
+			},
+		},
+		{
+			name: "empty key exchange is valid",
+			spec: BackendSpec{
+				Endpoints: []BackendEndpoint{{FQDN: "example.com"}},
+				Protocol:  BackendProtoTLS,
+				TLS:       &BackendTLS{},
+			},
+		},
+		{
+			name: "unknown key exchange",
+			spec: BackendSpec{
+				Endpoints: []BackendEndpoint{{FQDN: "example.com"}},
+				Protocol:  BackendProtoTLS,
+				TLS:       &BackendTLS{KeyExchange: "classical"},
+			},
+			wantField: "spec.tls.keyExchange",
+			wantType:  field.ErrorTypeNotSupported,
+		},
+		{
+			name: "tls with cleartext protocol",
+			spec: BackendSpec{
+				Endpoints: []BackendEndpoint{{FQDN: "example.com"}},
+				Protocol:  BackendProtoH2C,
+				TLS:       &BackendTLS{KeyExchange: BackendTLSKeyExchangeClassical},
+			},
+			wantField: "spec.tls",
+			wantType:  field.ErrorTypeForbidden,
+		},
 	}
 
 	for _, tc := range cases {
@@ -99,6 +143,38 @@ func TestBackend_Validate(t *testing.T) {
 			require.Len(t, errs, 1)
 			assert.Equal(t, tc.wantField, errs[0].Field)
 			assert.Equal(t, tc.wantType, errs[0].Type)
+		})
+	}
+}
+
+// TestBackend_ValidateUpdate checks that an update validates the new object,
+// not the stored one.
+func TestBackend_ValidateUpdate(t *testing.T) {
+	backend := func(kx BackendTLSKeyExchange) *Backend {
+		return &Backend{Spec: BackendSpec{
+			Endpoints: []BackendEndpoint{{FQDN: "example.com"}},
+			Protocol:  BackendProtoTLS,
+			TLS:       &BackendTLS{KeyExchange: kx},
+		}}
+	}
+	cases := []struct {
+		name     string
+		old, new *Backend
+		wantErr  bool
+	}{
+		{name: "valid to invalid", old: backend(BackendTLSKeyExchangeClassical), new: backend("classical"), wantErr: true},
+		{name: "invalid to valid", old: backend("classical"), new: backend(BackendTLSKeyExchangeClassical)},
+		{name: "valid to valid", old: backend(""), new: backend(BackendTLSKeyExchangeClassical)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			errs := tc.new.ValidateUpdate(context.Background(), tc.old)
+			if tc.wantErr {
+				require.Len(t, errs, 1)
+				assert.Equal(t, "spec.tls.keyExchange", errs[0].Field)
+				return
+			}
+			require.Empty(t, errs)
 		})
 	}
 }
