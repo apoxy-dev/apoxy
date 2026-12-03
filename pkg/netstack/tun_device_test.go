@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apoxy-dev/softpsp/tun"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
-	"golang.zx2c4.com/wireguard/tun"
 
 	"github.com/dpeckett/network"
 

@@ -6,10 +6,10 @@ import (
 	"os"
 	"time"
 
+	"github.com/apoxy-dev/softpsp/tun"
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 	"github.com/google/gopacket/pcapgo"
-	"golang.zx2c4.com/wireguard/tun"
 )
 
 var _ tun.Device = (*PcapDevice)(nil)

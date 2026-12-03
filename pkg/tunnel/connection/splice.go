@@ -8,9 +8,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/apoxy-dev/softpsp/tun"
 	"golang.org/x/sync/errgroup"
-	"golang.zx2c4.com/wireguard/device"
-	"golang.zx2c4.com/wireguard/tun"
 	"k8s.io/utils/ptr"
 
 	"github.com/apoxy-dev/apoxy/pkg/netstack"
@@ -18,9 +17,8 @@ import (
 	tunnet "github.com/apoxy-dev/apoxy/pkg/tunnel/net"
 )
 
-const (
-	tunOffset = device.MessageTransportHeaderSize
-)
+// tunOffset is the TUN buffer headroom: 16 (the wireguard-go header size) is more than the 10-byte virtio-net header.
+const tunOffset = 16
 
 // observePacket handles packet observation, skipping ExtractPacketInfo when suspended.
 func observePacket(obs PacketObserver, packet []byte, dir Direction) {

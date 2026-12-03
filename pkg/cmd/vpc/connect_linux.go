@@ -11,9 +11,9 @@ import (
 	"slices"
 	"sync"
 
+	softtun "github.com/apoxy-dev/softpsp/tun"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
-	wgtun "golang.zx2c4.com/wireguard/tun"
 
 	tunnet "github.com/apoxy-dev/apoxy/pkg/tunnel/net"
 	"github.com/apoxy-dev/apoxy/pkg/vpc/agent"
@@ -45,7 +45,7 @@ type tunDev struct {
 // startTun makes the TUN device with its offloads, routes the VPC network to
 // it, and runs the binding on it. own are the routes that this host advertises.
 func startTun(ctx context.Context, fail context.CancelCauseFunc, b *psp.Binding, name string, addr netip.Addr, own []netip.Prefix) (overlay, error) {
-	dev, err := wgtun.CreateTUN(name, b.DeviceMTU())
+	dev, err := softtun.CreateTUN(name, b.DeviceMTU())
 	if err != nil {
 		return nil, fmt.Errorf("failed to create TUN device %s: %w", name, err)
 	}

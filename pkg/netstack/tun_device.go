@@ -8,9 +8,9 @@ import (
 	"sync/atomic"
 	"syscall"
 
+	"github.com/apoxy-dev/softpsp/tun"
 	"github.com/dpeckett/network"
 	"github.com/prometheus/client_golang/prometheus"
-	"golang.zx2c4.com/wireguard/tun"
 
 	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip"

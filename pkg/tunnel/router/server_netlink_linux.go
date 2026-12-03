@@ -12,9 +12,9 @@ import (
 	"os"
 	"sync"
 
+	"github.com/apoxy-dev/softpsp/tun"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sync/errgroup"
-	"golang.zx2c4.com/wireguard/tun"
 	proxyutil "k8s.io/kubernetes/pkg/proxy/util"
 	utiliptables "k8s.io/kubernetes/pkg/util/iptables"
 

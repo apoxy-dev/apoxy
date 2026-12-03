@@ -112,7 +112,7 @@ func (b *Binding) Netstack(ep *channel.Endpoint) (*netstack.Datapath, error) {
 	return nd, nil
 }
 
-// Tun connects dev, from wireguard-go tun.CreateTUN with the offloads on, to the binding.
+// Tun connects dev, from softpsp/tun.CreateTUN with the offloads on, to the binding.
 // The caller runs the driver, and the driver closes dev. A binding has one driver.
 func (b *Binding) Tun(dev tun.Device) (*tun.Datapath, error) {
 	w := &tunWriter{dev: dev, bufs: make([][]byte, 1), scratch: make([]byte, tunOffset+b.mtu)}

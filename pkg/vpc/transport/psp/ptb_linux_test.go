@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
+	softtun "github.com/apoxy-dev/softpsp/tun"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
-	wgtun "golang.zx2c4.com/wireguard/tun"
 )
 
 // TestTooBigTun checks on a TUN device that the kernel learns the path MTU from
@@ -108,7 +108,7 @@ func TestTooBigTun(t *testing.T) {
 func newTunNS(t *testing.T, n *node, mtu int) *blockNS {
 	t.Helper()
 	ns := &blockNS{work: make(chan func())}
-	devc, errc := make(chan wgtun.Device, 1), make(chan error, 1)
+	devc, errc := make(chan softtun.Device, 1), make(chan error, 1)
 	go func() {
 		// The thread stays in the new netns, so it must exit with the goroutine.
 		runtime.LockOSThread()
@@ -122,7 +122,7 @@ func newTunNS(t *testing.T, n *node, mtu int) *blockNS {
 			fn()
 		}
 	}()
-	var dev wgtun.Device
+	var dev softtun.Device
 	select {
 	case err := <-errc:
 		t.Skipf("cannot set up the test netns: %v", err)
@@ -145,11 +145,11 @@ func newTunNS(t *testing.T, n *node, mtu int) *blockNS {
 	return ns
 }
 
-func setupTun(n *node, mtu int) (wgtun.Device, error) {
+func setupTun(n *node, mtu int) (softtun.Device, error) {
 	if err := unix.Unshare(unix.CLONE_NEWNET); err != nil {
 		return nil, err
 	}
-	dev, err := wgtun.CreateTUN("ptb0", mtu)
+	dev, err := softtun.CreateTUN("ptb0", mtu)
 	if err != nil {
 		return nil, err
 	}

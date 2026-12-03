@@ -11,9 +11,9 @@ import (
 	"strings"
 	"syscall"
 
+	softtun "github.com/apoxy-dev/softpsp/tun"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
-	wgtun "golang.zx2c4.com/wireguard/tun"
 
 	"github.com/apoxy-dev/apoxy/pkg/vpc/transport/psp"
 )
@@ -29,7 +29,7 @@ type tunNet struct {
 // runs the tun driver of b on it until ctx ends. A non-empty cc sets the TCP
 // congestion control of the sockets that Dial opens.
 func startTun(ctx context.Context, fail context.CancelCauseFunc, b *psp.Binding, self netip.Addr, dst netip.Prefix, cc string) (overlay, error) {
-	dev, err := wgtun.CreateTUN(tunName, b.DeviceMTU())
+	dev, err := softtun.CreateTUN(tunName, b.DeviceMTU())
 	if err != nil {
 		return nil, fmt.Errorf("create TUN device %s: %w", tunName, err)
 	}
