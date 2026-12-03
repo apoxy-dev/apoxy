@@ -246,7 +246,7 @@ func perfGo(src *dagger.Directory) *dagger.Container {
 // perfGoOn is perfGo in a container of platform (the engine platform when empty).
 func perfGoOn(src *dagger.Directory, platform dagger.Platform) *dagger.Container {
 	return dag.Container(dagger.ContainerOpts{Platform: platform}).
-		From("golang:1.26.8-bookworm").
+		From("golang:1.27.4-bookworm").
 		WithMountedCache("/go/pkg/mod", dag.CacheVolume("go-mod")).
 		WithEnvVariable("GOMODCACHE", "/go/pkg/mod").
 		WithMountedCache("/go/build-cache", dag.CacheVolume("go-build")).

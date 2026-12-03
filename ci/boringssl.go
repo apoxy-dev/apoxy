@@ -11,7 +11,7 @@ func (m *ApoxyCli) BoringSSL(
 	platform dagger.Platform,
 ) *dagger.Directory {
 	return dag.Container(dagger.ContainerOpts{Platform: platform}).
-		From("golang:1.26.8-bookworm").
+		From("golang:1.27.4-bookworm").
 		WithExec([]string{"apt-get", "update"}).
 		WithExec([]string{"apt-get", "install", "-y", "--no-install-recommends", "cmake", "ninja-build"}).
 		WithFile("/boringssl.sh", dag.CurrentModule().Source().File("boringssl.sh")).
