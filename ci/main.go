@@ -17,6 +17,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -454,7 +455,6 @@ func (m *ApoxyCli) PublishGithubRelease(
 		))
 }
 
-// PublishHomebrewFormula updates the Homebrew formula with the latest release.
 // homebrewFormulaTemplate is the template for the Homebrew formula.
 // It is written fresh each release so we don't depend on placeholder values
 // surviving in the homebrew-tap repository between releases.
@@ -495,59 +495,106 @@ class Apoxy < Formula
 end
 `
 
+const (
+	homebrewTapRepo     = "apoxy-dev/homebrew-tap"
+	homebrewTapBranch   = "main"
+	homebrewFormulaPath = "Formula/apoxy.rb"
+)
+
+// homebrewTarballs maps each SHA placeholder of the formula to its release
+// tarball.
+var homebrewTarballs = map[string]string{
+	"{{SHA_DARWIN_ARM64}}":  "apoxy_Darwin_arm64.tar.gz",
+	"{{SHA_DARWIN_X86_64}}": "apoxy_Darwin_x86_64.tar.gz",
+	"{{SHA_LINUX_ARM64}}":   "apoxy_Linux_arm64.tar.gz",
+	"{{SHA_LINUX_X86_64}}":  "apoxy_Linux_x86_64.tar.gz",
+}
+
+// PublishHomebrewFormula writes the formula for tag to homebrew-tap main. The
+// commit goes through createCommitOnBranch, because main accepts only signed
+// commits.
 func (m *ApoxyCli) PublishHomebrewFormula(
 	ctx context.Context,
 	tag string,
 	githubToken *dagger.Secret,
 	homebrewToken *dagger.Secret,
-) *dagger.Container {
-	// Strip leading 'v' from tag to get version
-	version := strings.TrimPrefix(tag, "v")
+) (string, error) {
+	tapToken, err := homebrewToken.Plaintext(ctx)
+	if err != nil {
+		return "", fmt.Errorf("read homebrew-tap token: %w", err)
+	}
 
-	return dag.Container().
+	sums, err := dag.Container().
 		From("ubuntu:22.04").
 		WithEnvVariable("DEBIAN_FRONTEND", "noninteractive").
 		WithExec([]string{"apt-get", "update"}).
-		WithExec([]string{"apt-get", "install", "-y", "curl", "wget", "tar", "git"}).
+		WithExec([]string{"apt-get", "install", "-y", "curl", "wget", "tar"}).
 		WithExec([]string{"wget", "https://github.com/cli/cli/releases/download/v2.62.0/gh_2.62.0_linux_amd64.tar.gz"}).
 		WithExec([]string{"tar", "xzf", "gh_2.62.0_linux_amd64.tar.gz"}).
 		WithExec([]string{"mv", "gh_2.62.0_linux_amd64/bin/gh", "/usr/local/bin/gh"}).
 		WithExec([]string{"rm", "-rf", "gh_2.62.0_linux_amd64", "gh_2.62.0_linux_amd64.tar.gz"}).
 		WithSecretVariable("GITHUB_TOKEN", githubToken).
-		WithSecretVariable("HOMEBREW_TAP_TOKEN", homebrewToken).
-		// Download all 4 tarballs from the GitHub Release
-		WithExec([]string{"sh", "-c", "mkdir -p /releases && cd /releases && gh release download " + tag + " -R github.com/apoxy-dev/apoxy -p 'apoxy_*.tar.gz'"}).
-		// Compute SHA256 checksums in sorted order
-		WithExec([]string{"sh", "-c", "cd /releases && ls -1 apoxy_*.tar.gz | sort | while read f; do sha256sum \"$f\" | awk '{print $1}'; done > /shas.txt && cat /shas.txt"}).
-		// Clone homebrew-tap repository
-		WithExec([]string{"sh", "-c", "cd /tmp && git clone https://x-access-token:$HOMEBREW_TAP_TOKEN@github.com/apoxy-dev/homebrew-tap.git"}).
-		// Configure git for commit
-		WithExec([]string{"git", "config", "--global", "user.email", "github-actions[bot]@users.noreply.github.com"}).
-		WithExec([]string{"git", "config", "--global", "user.name", "github-actions[bot]"}).
-		WithWorkdir("/tmp/homebrew-tap").
-		// Generate formula from embedded template and push
-		WithExec([]string{"sh", "-c", fmt.Sprintf(`
-SHA_DARWIN_ARM64=$(sed -n '1p' /shas.txt)
-SHA_DARWIN_X86_64=$(sed -n '2p' /shas.txt)
-SHA_LINUX_ARM64=$(sed -n '3p' /shas.txt)
-SHA_LINUX_X86_64=$(sed -n '4p' /shas.txt)
+		WithExec([]string{"sh", "-c", "mkdir -p /releases && cd /releases && gh release download " + tag + " -R github.com/apoxy-dev/apoxy -p 'apoxy_*.tar.gz' && sha256sum apoxy_*.tar.gz"}).
+		Stdout(ctx)
+	if err != nil {
+		return "", fmt.Errorf("download %s tarballs: %w", tag, err)
+	}
+	formula, err := renderHomebrewFormula(tag, sums)
+	if err != nil {
+		return "", err
+	}
 
-cat > Formula/apoxy.rb << 'TEMPLATE'
-%s
-TEMPLATE
+	gh := &githubGraphQL{url: githubGraphQLURL, token: tapToken, client: http.DefaultClient}
+	repo := dag.Git("https://github.com/"+homebrewTapRepo+".git", dagger.GitOpts{
+		HTTPAuthUsername: "x-access-token",
+		HTTPAuthToken:    homebrewToken,
+	})
+	prepare := func(ctx context.Context, head string) (branchChange, error) {
+		old, err := optionalFileContents(ctx, repo.Commit(head).Tree(), homebrewFormulaPath)
+		if err != nil {
+			return branchChange{}, err
+		}
+		return homebrewChange(old, formula), nil
+	}
+	oid, err := commitOnBranch(ctx, gh, homebrewTapRepo, homebrewTapBranch, "apoxy "+tag, prepare)
+	if err != nil {
+		return "", err
+	}
+	if oid == "" {
+		return fmt.Sprintf("Formula for %s did not change; skipping commit.\n%s", tag, formula), nil
+	}
+	return fmt.Sprintf("Committed the formula for %s to %s@%s as %s.\n%s", tag, homebrewTapRepo, homebrewTapBranch, oid, formula), nil
+}
 
-sed -i "s/{{VERSION}}/%s/g" Formula/apoxy.rb
-sed -i "s/{{TAG}}/%s/g" Formula/apoxy.rb
-sed -i "s/{{SHA_DARWIN_ARM64}}/$SHA_DARWIN_ARM64/g" Formula/apoxy.rb
-sed -i "s/{{SHA_DARWIN_X86_64}}/$SHA_DARWIN_X86_64/g" Formula/apoxy.rb
-sed -i "s/{{SHA_LINUX_ARM64}}/$SHA_LINUX_ARM64/g" Formula/apoxy.rb
-sed -i "s/{{SHA_LINUX_X86_64}}/$SHA_LINUX_X86_64/g" Formula/apoxy.rb
+// homebrewChange returns no change when the formula in the tap is already
+// formula.
+func homebrewChange(old, formula string) branchChange {
+	if old == formula {
+		return branchChange{}
+	}
+	return branchChange{writes: map[string]string{homebrewFormulaPath: formula}}
+}
 
-git add Formula/apoxy.rb
-git commit -m "apoxy %s"
-git push origin main
-`, homebrewFormulaTemplate, version, tag, tag)}).
-		WithExec([]string{"cat", "Formula/apoxy.rb"})
+// renderHomebrewFormula fills the formula template for tag. sums is the
+// output of sha256sum for the release tarballs.
+func renderHomebrewFormula(tag, sums string) (string, error) {
+	byFile := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(sums), "\n") {
+		f := strings.Fields(line)
+		if len(f) != 2 || len(f[0]) != 64 {
+			return "", fmt.Errorf("unexpected sha256sum line %q", line)
+		}
+		byFile[strings.TrimPrefix(f[1], "*")] = f[0]
+	}
+	repl := []string{"{{VERSION}}", strings.TrimPrefix(tag, "v"), "{{TAG}}", tag}
+	for placeholder, file := range homebrewTarballs {
+		sum, ok := byFile[file]
+		if !ok {
+			return "", fmt.Errorf("no sha256 for %s", file)
+		}
+		repl = append(repl, placeholder, sum)
+	}
+	return strings.NewReplacer(repl...).Replace(homebrewFormulaTemplate), nil
 }
 
 // EdgeRuntimeVersion is the version of the Apoxy edge-runtime fork.

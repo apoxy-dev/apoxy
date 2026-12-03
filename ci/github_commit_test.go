@@ -18,12 +18,12 @@ func TestBuildCommitInput(t *testing.T) {
 	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 	cases := []struct {
 		name   string
-		change changelogChange
+		change branchChange
 		want   fileChanges
 	}{
 		{
 			name: "new page, index and archive",
-			change: changelogChange{writes: map[string]string{
+			change: branchChange{writes: map[string]string{
 				changelogPath + "/index.mdx":         "index",
 				changelogPath + "/apoxy-v0-21-0.mdx": "page",
 				changelogPath + "/archive.mdx":       "archive — ↗",
@@ -36,7 +36,7 @@ func TestBuildCommitInput(t *testing.T) {
 		},
 		{
 			name: "archived pages are deleted",
-			change: changelogChange{
+			change: branchChange{
 				writes: map[string]string{changelogPath + "/index.mdx": "index"},
 				deletes: []string{
 					changelogPath + "/apoxy-v0-2-0.mdx",
@@ -53,7 +53,7 @@ func TestBuildCommitInput(t *testing.T) {
 		},
 		{
 			name:   "deletions only",
-			change: changelogChange{deletes: []string{changelogPath + "/apoxy-v0-1-0.mdx"}},
+			change: branchChange{deletes: []string{changelogPath + "/apoxy-v0-1-0.mdx"}},
 			want:   fileChanges{Deletions: []fileDeletion{{Path: changelogPath + "/apoxy-v0-1-0.mdx"}}},
 		},
 	}
@@ -124,7 +124,7 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, `{"data":{"createCommitOnBranch":{"commit":{"oid":%q}}}}`, f.headOID())
 }
 
-func TestCommitChangelog(t *testing.T) {
+func TestCommitOnBranch(t *testing.T) {
 	cases := []struct {
 		name        string
 		moves       int
@@ -168,24 +168,24 @@ func TestCommitChangelog(t *testing.T) {
 			gh := &githubGraphQL{url: srv.URL, token: "test-token", client: srv.Client()}
 
 			var prepared []string
-			prepare := func(_ context.Context, head string) (changelogChange, error) {
+			prepare := func(_ context.Context, head string) (branchChange, error) {
 				prepared = append(prepared, head)
 				if tc.empty {
-					return changelogChange{}, nil
+					return branchChange{}, nil
 				}
-				return changelogChange{writes: map[string]string{changelogPath + "/index.mdx": "index at " + head}}, nil
+				return branchChange{writes: map[string]string{changelogPath + "/index.mdx": "index at " + head}}, nil
 			}
 
-			oid, err := commitChangelog(context.Background(), gh, apoxyCloudRepo, "main", "[docs2] add v0.21.0 release notes", prepare)
+			oid, err := commitOnBranch(context.Background(), gh, apoxyCloudRepo, "main", "[docs2] add v0.21.0 release notes", prepare)
 			if tc.wantErr != nil {
 				if !errors.Is(err, tc.wantErr) {
-					t.Fatalf("commitChangelog() error = %v, want %v", err, tc.wantErr)
+					t.Fatalf("commitOnBranch() error = %v, want %v", err, tc.wantErr)
 				}
 			} else if err != nil {
-				t.Fatalf("commitChangelog() error = %v", err)
+				t.Fatalf("commitOnBranch() error = %v", err)
 			}
 			if oid != tc.wantOID {
-				t.Errorf("commitChangelog() = %q, want %q", oid, tc.wantOID)
+				t.Errorf("commitOnBranch() = %q, want %q", oid, tc.wantOID)
 			}
 			if !reflect.DeepEqual(prepared, tc.wantPrepare) {
 				t.Errorf("prepare heads = %v, want %v", prepared, tc.wantPrepare)
