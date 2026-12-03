@@ -16,6 +16,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
 
+	"github.com/apoxy-dev/apoxy/pkg/tlsmetrics"
 	"github.com/apoxy-dev/apoxy/pkg/vpc/p2p"
 	"github.com/apoxy-dev/apoxy/pkg/vpc/rpc"
 	dpv1 "github.com/apoxy-dev/apoxy/proto/vpc/datapath/v1"
@@ -92,12 +93,16 @@ func (srv *Server) leave() {
 // ServeConn serves one agent connection until it closes and its process and hook tasks ended, or
 // one mesh session. A host that shares its listener calls it for apoxy-vpc/2 and apoxy-mesh/1.
 // opts are the options of the calls of an agent connection, after the call timeout of the relay.
+// Call it after the TLS handshake of qc completed.
 func (srv *Server) ServeConn(ctx context.Context, qc *quic.Conn, opts ...rpc.Option) {
+	tc := qc.ConnectionState().TLS
 	// A mesh session is not an agent connection: it stays up while the relay drains.
-	if qc.ConnectionState().TLS.NegotiatedProtocol == dpv1.ALPNMesh {
+	if tc.NegotiatedProtocol == dpv1.ALPNMesh {
+		tlsmetrics.Record(tlsmetrics.ChannelRelayMesh, tc, qc.RemoteAddr())
 		srv.R.serveMesh(ctx, qc)
 		return
 	}
+	tlsmetrics.Record(tlsmetrics.ChannelRelayAgent, tc, qc.RemoteAddr())
 	if !srv.enter() {
 		_ = qc.CloseWithError(quic.ApplicationErrorCode(dpv1.RelayCloseCode_RELAY_CLOSE_CODE_DRAIN), "relay is draining")
 		return

@@ -39,6 +39,7 @@ import (
 	"github.com/apoxy-dev/apoxy/pkg/cert/reload"
 	"github.com/apoxy-dev/apoxy/pkg/diag"
 	"github.com/apoxy-dev/apoxy/pkg/diag/protocol"
+	"github.com/apoxy-dev/apoxy/pkg/tlsmetrics"
 	"github.com/apoxy-dev/apoxy/pkg/tunnel/bfdl"
 	"github.com/apoxy-dev/apoxy/pkg/tunnel/conntrack"
 	"github.com/apoxy-dev/apoxy/pkg/tunnel/metrics"
@@ -514,6 +515,10 @@ func (t *TunnelServer) Start(ctx context.Context) error {
 				slog.Error("Failed to accept QUIC connection", slog.Any("error", err))
 				continue
 			}
+			g.Go(func() error {
+				recordHandshake(conn)
+				return nil
+			})
 
 			// Reject new connections during drain.
 			t.stopMu.Lock()
@@ -554,6 +559,22 @@ func (t *TunnelServer) Start(ctx context.Context) error {
 	}
 
 	return g.Wait()
+}
+
+// recordHandshake counts the key exchange group of conn when its TLS handshake
+// completes. The early listener gives conn before the end of the handshake.
+func recordHandshake(conn *quic.Conn) {
+	select {
+	case <-conn.HandshakeComplete():
+	case <-conn.Context().Done():
+		// A connection can close just after its handshake completed.
+		select {
+		case <-conn.HandshakeComplete():
+		default:
+			return
+		}
+	}
+	tlsmetrics.Record(tlsmetrics.ChannelTunnel, conn.ConnectionState().TLS, conn.RemoteAddr())
 }
 
 func upsertAgentStatus(s *corev1alpha.TunnelNodeStatus, agent *corev1alpha.AgentStatus) {

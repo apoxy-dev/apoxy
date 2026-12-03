@@ -21,6 +21,7 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	vpcv1alpha1 "github.com/apoxy-dev/apoxy/api/vpc/v1alpha1"
+	"github.com/apoxy-dev/apoxy/pkg/tlsmetrics"
 	"github.com/apoxy-dev/apoxy/pkg/vpc/identity"
 	"github.com/apoxy-dev/apoxy/pkg/vpc/internal/proc"
 	"github.com/apoxy-dev/apoxy/pkg/vpc/p2p"
@@ -615,6 +616,7 @@ func (p *pair) accepted(m acceptDone) {
 	if m.err != nil {
 		return
 	}
+	tlsmetrics.Record(tlsmetrics.ChannelAgentPair, m.qc.ConnectionState().TLS, m.qc.RemoteAddr())
 	if p.ending {
 		p.closeConn(m.qc, dp.PeerCloseCode_PEER_CLOSE_CODE_UNSPECIFIED, "")
 		return
