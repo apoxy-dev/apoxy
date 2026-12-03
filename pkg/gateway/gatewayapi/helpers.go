@@ -395,6 +395,10 @@ func irTLSConfigs(listener *ListenerContext) *ir.TLSConfig {
 
 	tlsConfig := &ir.TLSConfig{
 		Certificates: make([]ir.TLSCertificate, len(listener.tlsSecrets)),
+		// The minimum TLS version stays at Envoy's default (TLS 1.2). A client
+		// without post-quantum support, or a TLS 1.2 client, uses a classical
+		// group from the same list.
+		ECDHCurves: ir.DefaultTLSECDHCurves(),
 	}
 	for i, tlsSecret := range listener.tlsSecrets {
 		tlsConfig.Certificates[i] = ir.TLSCertificate{
