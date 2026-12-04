@@ -8,20 +8,25 @@ package translator
 import (
 	"math"
 	"testing"
+	"time"
 
 	bootstrapv3 "github.com/envoyproxy/go-control-plane/envoy/config/bootstrap/v3"
 	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
+	commondnsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/clusters/common/dns/v3"
+	dnsclusterv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/clusters/dns/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
 
 	"github.com/apoxy-dev/apoxy/pkg/gateway/ir"
 	"github.com/apoxy-dev/apoxy/pkg/gateway/xds/bootstrap"
+	"github.com/apoxy-dev/apoxy/pkg/gateway/xds/dnscluster"
 )
 
 const (
@@ -40,10 +45,69 @@ func TestBuildXdsCluster(t *testing.T) {
 	dynamicXdsCluster := buildXdsCluster(args)
 
 	require.Equal(t, bootstrapXdsCluster.Name, dynamicXdsCluster.Name)
-	require.Equal(t, bootstrapXdsCluster.ClusterDiscoveryType, dynamicXdsCluster.ClusterDiscoveryType)
 	require.Equal(t, bootstrapXdsCluster.TransportSocket, dynamicXdsCluster.TransportSocket)
 	assert.True(t, proto.Equal(bootstrapXdsCluster.TransportSocket, dynamicXdsCluster.TransportSocket))
 	assert.True(t, proto.Equal(bootstrapXdsCluster.ConnectTimeout, dynamicXdsCluster.ConnectTimeout))
+}
+
+// TestBuildXdsClusterDiscovery checks that an FQDN cluster keeps its DNS
+// settings in the DnsCluster config and sets none of the deprecated Cluster
+// DNS fields.
+func TestBuildXdsClusterDiscovery(t *testing.T) {
+	resolver, err := dnscluster.CaresResolver(&corev3.Address{
+		Address: &corev3.Address_SocketAddress{
+			SocketAddress: &corev3.SocketAddress{
+				Address:       "127.0.0.1",
+				PortSpecifier: &corev3.SocketAddress_PortValue{PortValue: 8053},
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	cases := []struct {
+		name         string
+		endpointType EndpointType
+		wantType     clusterv3.Cluster_DiscoveryType
+		wantDNS      *dnsclusterv3.DnsCluster
+	}{
+		{
+			name:         "static",
+			endpointType: EndpointTypeStatic,
+			wantType:     clusterv3.Cluster_EDS,
+		},
+		{
+			name:         "fqdn",
+			endpointType: EndpointTypeDNS,
+			wantDNS: &dnsclusterv3.DnsCluster{
+				DnsRefreshRate: durationpb.New(2 * time.Second),
+				DnsFailureRefreshRate: &dnsclusterv3.DnsCluster_RefreshRate{
+					BaseInterval: durationpb.New(1 * time.Second),
+					MaxInterval:  durationpb.New(2 * time.Second),
+				},
+				DnsLookupFamily:        commondnsv3.DnsLookupFamily_AUTO,
+				TypedDnsResolverConfig: resolver,
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := buildXdsCluster(&xdsClusterArgs{name: "c", endpointType: tc.endpointType})
+			require.NotNil(t, c)
+
+			assert.Nil(t, c.GetDnsRefreshRate())
+			assert.Nil(t, c.GetDnsFailureRefreshRate())
+			assert.Empty(t, c.GetDnsResolvers())
+
+			got, err := dnscluster.Config(c)
+			require.NoError(t, err)
+			if tc.wantDNS == nil {
+				assert.Nil(t, got)
+				assert.Equal(t, tc.wantType, c.GetType())
+				return
+			}
+			assert.True(t, proto.Equal(tc.wantDNS, got), "got %v, want %v", got, tc.wantDNS)
+		})
+	}
 }
 
 func TestBuildXdsClusterLoadAssignment(t *testing.T) {

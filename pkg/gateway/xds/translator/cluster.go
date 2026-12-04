@@ -15,6 +15,8 @@ import (
 	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	endpointv3 "github.com/envoyproxy/go-control-plane/envoy/config/endpoint/v3"
+	commondnsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/clusters/common/dns/v3"
+	dnsclusterv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/clusters/dns/v3"
 	preservecasev3 "github.com/envoyproxy/go-control-plane/envoy/extensions/http/header_formatters/preserve_case/v3"
 	proxyprotocolv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/proxy_protocol/v3"
 	rawbufferv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/raw_buffer/v3"
@@ -29,6 +31,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	"github.com/apoxy-dev/apoxy/pkg/gateway/ir"
+	"github.com/apoxy-dev/apoxy/pkg/gateway/xds/dnscluster"
 	"github.com/apoxy-dev/apoxy/pkg/gateway/xds/telemeta"
 	"github.com/apoxy-dev/apoxy/pkg/gateway/xds/tenantmeta"
 )
@@ -116,6 +119,31 @@ func buildEndpointType(settings []*ir.DestinationSetting) EndpointType {
 	return EndpointTypeStatic
 }
 
+// buildDNSClusterType returns the strict DNS discovery for an FQDN cluster.
+// The resolver is the DNS server that the backplane runs next to Envoy.
+func buildDNSClusterType() (*clusterv3.Cluster_ClusterType, error) {
+	resolver, err := dnscluster.CaresResolver(&corev3.Address{
+		Address: &corev3.Address_SocketAddress{
+			SocketAddress: &corev3.SocketAddress{
+				Address:       "127.0.0.1",
+				PortSpecifier: &corev3.SocketAddress_PortValue{PortValue: 8053},
+			},
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return dnscluster.ClusterType(&dnsclusterv3.DnsCluster{
+		DnsRefreshRate: durationpb.New(2 * time.Second),
+		DnsFailureRefreshRate: &dnsclusterv3.DnsCluster_RefreshRate{
+			BaseInterval: durationpb.New(1 * time.Second),
+			MaxInterval:  durationpb.New(2 * time.Second),
+		},
+		DnsLookupFamily:        commondnsv3.DnsLookupFamily_AUTO,
+		TypedDnsResolverConfig: resolver,
+	})
+}
+
 func buildXdsCluster(args *xdsClusterArgs) *clusterv3.Cluster {
 	cluster := &clusterv3.Cluster{
 		Name:            args.name,
@@ -125,18 +153,6 @@ func buildXdsCluster(args *xdsClusterArgs) *clusterv3.Cluster {
 				LocalityWeightedLbConfig: &clusterv3.Cluster_CommonLbConfig_LocalityWeightedLbConfig{}}},
 		OutlierDetection:              &clusterv3.OutlierDetection{},
 		PerConnectionBufferLimitBytes: wrapperspb.UInt32(tcpClusterPerConnectionBufferLimitBytes),
-		DnsResolvers: []*corev3.Address{
-			{
-				Address: &corev3.Address_SocketAddress{
-					SocketAddress: &corev3.SocketAddress{
-						Address: "127.0.0.1",
-						PortSpecifier: &corev3.SocketAddress_PortValue{
-							PortValue: 8053,
-						},
-					},
-				},
-			},
-		},
 	}
 
 	cluster.ConnectTimeout = buildConnectTimeout(args.timeout)
@@ -186,13 +202,11 @@ func buildXdsCluster(args *xdsClusterArgs) *clusterv3.Cluster {
 			},
 		}
 	} else {
-		cluster.ClusterDiscoveryType = &clusterv3.Cluster_Type{Type: clusterv3.Cluster_STRICT_DNS}
-		cluster.DnsRefreshRate = durationpb.New(2 * time.Second)
-		cluster.DnsFailureRefreshRate = &clusterv3.Cluster_RefreshRate{
-			BaseInterval: durationpb.New(1 * time.Second),
-			MaxInterval:  durationpb.New(2 * time.Second),
+		dnsType, err := buildDNSClusterType()
+		if err != nil {
+			return nil
 		}
-		cluster.RespectDnsTtl = false
+		cluster.ClusterDiscoveryType = dnsType
 	}
 
 	// build common, HTTP/1 and HTTP/2  protocol options for cluster

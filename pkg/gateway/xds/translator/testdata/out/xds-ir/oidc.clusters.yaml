@@ -8,10 +8,6 @@
   commonLbConfig:
     localityWeightedLbConfig: {}
   connectTimeout: 10s
-  dnsResolvers:
-  - socketAddress:
-      address: 127.0.0.1
-      portValue: 8053
   edsClusterConfig:
     edsConfig:
       ads: {}
@@ -32,10 +28,6 @@
   commonLbConfig:
     localityWeightedLbConfig: {}
   connectTimeout: 10s
-  dnsResolvers:
-  - socketAddress:
-      address: 127.0.0.1
-      portValue: 8053
   edsClusterConfig:
     edsConfig:
       ads: {}
@@ -53,17 +45,26 @@
       maxRequests: 4294967295
       maxRetries: 1024
       trackRemaining: true
+  clusterType:
+    name: envoy.cluster.dns
+    typedConfig:
+      '@type': type.googleapis.com/envoy.extensions.clusters.dns.v3.DnsCluster
+      dnsFailureRefreshRate:
+        baseInterval: 1s
+        maxInterval: 2s
+      dnsLookupFamily: AUTO
+      dnsRefreshRate: 2s
+      typedDnsResolverConfig:
+        name: envoy.network.dns_resolver.cares
+        typedConfig:
+          '@type': type.googleapis.com/envoy.extensions.network.dns_resolver.cares.v3.CaresDnsResolverConfig
+          resolvers:
+          - socketAddress:
+              address: 127.0.0.1
+              portValue: 8053
   commonLbConfig:
     localityWeightedLbConfig: {}
   connectTimeout: 10s
-  dnsFailureRefreshRate:
-    baseInterval: 1s
-    maxInterval: 2s
-  dnsRefreshRate: 2s
-  dnsResolvers:
-  - socketAddress:
-      address: 127.0.0.1
-      portValue: 8053
   lbPolicy: LEAST_REQUEST
   loadAssignment:
     clusterName: oauth_foo_com_443
@@ -97,7 +98,6 @@
           trustedCa:
             filename: /etc/ssl/certs/ca-certificates.crt
       sni: oauth.foo.com
-  type: STRICT_DNS
 - circuitBreakers:
     thresholds:
     - maxConnections: 4294967295
@@ -105,17 +105,26 @@
       maxRequests: 4294967295
       maxRetries: 1024
       trackRemaining: true
+  clusterType:
+    name: envoy.cluster.dns
+    typedConfig:
+      '@type': type.googleapis.com/envoy.extensions.clusters.dns.v3.DnsCluster
+      dnsFailureRefreshRate:
+        baseInterval: 1s
+        maxInterval: 2s
+      dnsLookupFamily: AUTO
+      dnsRefreshRate: 2s
+      typedDnsResolverConfig:
+        name: envoy.network.dns_resolver.cares
+        typedConfig:
+          '@type': type.googleapis.com/envoy.extensions.network.dns_resolver.cares.v3.CaresDnsResolverConfig
+          resolvers:
+          - socketAddress:
+              address: 127.0.0.1
+              portValue: 8053
   commonLbConfig:
     localityWeightedLbConfig: {}
   connectTimeout: 10s
-  dnsFailureRefreshRate:
-    baseInterval: 1s
-    maxInterval: 2s
-  dnsRefreshRate: 2s
-  dnsResolvers:
-  - socketAddress:
-      address: 127.0.0.1
-      portValue: 8053
   lbPolicy: LEAST_REQUEST
   loadAssignment:
     clusterName: oauth_bar_com_443
@@ -149,4 +158,3 @@
           trustedCa:
             filename: /etc/ssl/certs/ca-certificates.crt
       sni: oauth.bar.com
-  type: STRICT_DNS

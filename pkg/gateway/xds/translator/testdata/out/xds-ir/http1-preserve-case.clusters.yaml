@@ -8,10 +8,6 @@
   commonLbConfig:
     localityWeightedLbConfig: {}
   connectTimeout: 10s
-  dnsResolvers:
-  - socketAddress:
-      address: 127.0.0.1
-      portValue: 8053
   edsClusterConfig:
     edsConfig:
       ads: {}
@@ -42,10 +38,6 @@
   commonLbConfig:
     localityWeightedLbConfig: {}
   connectTimeout: 10s
-  dnsResolvers:
-  - socketAddress:
-      address: 127.0.0.1
-      portValue: 8053
   edsClusterConfig:
     edsConfig:
       ads: {}

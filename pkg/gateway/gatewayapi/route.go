@@ -1737,7 +1737,7 @@ func (t *Translator) processBackendDestinationSetting(backendRef gwapiv1.Backend
 // processVPCServiceDestinationSetting resolves a backendRef of kind
 // VPCService into the service's vpc-zone FQDN
 // (<hostname>.<network>.vpc.apoxy.net). The FQDN is the whole contract: the
-// translator emits a STRICT_DNS cluster for it and the cloud xDS patch layer
+// translator emits a strict DNS cluster for it and the cloud xDS patch layer
 // rewrites vpc-zone clusters to overlay EDS. The service's member endpoints
 // are therefore not read here. The upstream protocol comes from
 // spec.appProtocol (GEP-1911 vocabulary); the port must come from the
