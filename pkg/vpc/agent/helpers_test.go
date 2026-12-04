@@ -12,7 +12,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"net"
 	"net/netip"
@@ -329,7 +328,6 @@ type testRelay struct {
 
 	connsMu sync.Mutex
 	conns   []acceptedConn // Agent connections that the relay accepted, in order.
-	next    *rekeyFail     // The rekeyFail of the next connection, or nil.
 
 	callsMu          sync.Mutex
 	calls, mostCalls int // Open calls after the Session call of each connection, now and the most at once.
@@ -355,70 +353,6 @@ type acceptedConn struct {
 	from netip.AddrPort
 	kind *atomic.Int32 // connUnknown until the relay reads the Hello.
 	tap  *sessionTap   // The Session call of the connection.
-	fail *rekeyFail    // The Rekey calls of the connection that the relay resets.
-}
-
-// failMode is how the relay fails a Rekey call.
-type failMode int32
-
-const (
-	failReset failMode = iota // The relay resets the call.
-	failHold                  // The relay keeps the call with no answer until the agent ends it.
-	failLose                  // The relay applies the call, and its answer is lost.
-	failSlow                  // The relay takes the call slowCall late.
-)
-
-// slowCall is the delay of a Rekey call with failSlow.
-const slowCall = 5 * time.Second
-
-// rekeyFail makes the relay fail Rekey calls of one agent connection, and counts the answers that
-// refused SPIs.
-type rekeyFail struct {
-	left    atomic.Int32 // The next Rekey calls to fail. -1 fails each one.
-	failed  atomic.Int32 // The Rekey calls that failed or came late.
-	mode    atomic.Int32 // A failMode.
-	refused atomic.Int32
-}
-
-// take reports whether the relay resets the next Rekey call.
-func (f *rekeyFail) take() bool {
-	for {
-		n := f.left.Load()
-		if n == 0 {
-			return false
-		}
-		if n < 0 || f.left.CompareAndSwap(n, n-1) {
-			f.failed.Add(1)
-			return true
-		}
-	}
-}
-
-// failNext makes the relay fail the first n Rekey calls of the next agent connection that it
-// accepts, in the way of mode. It returns the counts of that connection.
-func (r *testRelay) failNext(n int32, mode failMode) *rekeyFail {
-	f := &rekeyFail{}
-	f.left.Store(n)
-	f.mode.Store(int32(mode))
-	r.connsMu.Lock()
-	defer r.connsMu.Unlock()
-	r.next = f
-	return f
-}
-
-// failRekeys makes the relay fail the next n Rekey calls of the agent connection qc, or each one
-// with -1, in the way of mode. It returns the counts of the connection.
-func (r *testRelay) failRekeys(qc *quic.Conn, n int32, mode failMode) *rekeyFail {
-	r.connsMu.Lock()
-	defer r.connsMu.Unlock()
-	for _, c := range r.conns {
-		if c.qc == qc {
-			c.fail.mode.Store(int32(mode))
-			c.fail.left.Store(n)
-			return c.fail
-		}
-	}
-	return nil
 }
 
 // Kinds of an agent connection, from its Hello.
@@ -432,14 +366,9 @@ const (
 func (r *testRelay) keep(qc *quic.Conn) rpc.Streams {
 	r.connsMu.Lock()
 	defer r.connsMu.Unlock()
-	fail := r.next
-	if fail == nil {
-		fail = &rekeyFail{}
-	}
-	r.next = nil
-	c := acceptedConn{qc, unmap(qc.RemoteAddr().(*net.UDPAddr).AddrPort()), new(atomic.Int32), &sessionTap{}, fail}
+	c := acceptedConn{qc, unmap(qc.RemoteAddr().(*net.UDPAddr).AddrPort()), new(atomic.Int32), &sessionTap{}}
 	r.conns = append(r.conns, c)
-	return &helloConn{qc: qc, r: r, kind: c.kind, tap: c.tap, fail: c.fail}
+	return &helloConn{qc: qc, r: r, kind: c.kind, tap: c.tap}
 }
 
 // tapOf returns the tap of the Session call of the agent connection qc.
@@ -461,7 +390,6 @@ type helloConn struct {
 	r     *testRelay
 	kind  *atomic.Int32
 	tap   *sessionTap
-	fail  *rekeyFail
 	first atomic.Bool
 }
 
@@ -476,90 +404,17 @@ func (c *helloConn) AcceptStream(ctx context.Context) (rpc.Stream, error) {
 	}
 	if c.first.Swap(true) {
 		c.r.addCall(1)
-		return &callStream{Stream: st, r: c.r, fail: c.fail, head: make([]byte, 0, maxCallHead)}, nil
+		return &callStream{Stream: st, r: c.r}, nil
 	}
 	return &helloStream{Stream: st, kind: c.kind, tap: c.tap}, nil
 }
 
-// callStream is a call stream that the relay ends with Close or CancelWrite. It fails a Rekey
-// call when fail says so.
+// callStream is the stream of one call at the test relay. The relay counts the call until it ends
+// the stream with Close or CancelWrite.
 type callStream struct {
 	*quic.Stream
 	r     *testRelay
-	fail  *rekeyFail
-	head  []byte // The first bytes of the call, until they have the method. Then nil.
 	ended atomic.Bool
-	rekey atomic.Bool // A Rekey call.
-	lose  atomic.Bool // The answer of the call is lost.
-	out   []byte      // The answer bytes after the last full frame.
-}
-
-// maxCallHead is the most bytes of a call that callStream reads for the method.
-const maxCallHead = 256
-
-// rekeyMethod is in the call header of a Rekey call.
-var rekeyMethod = []byte(dp.Relay_Rekey_FullMethodName)
-
-func (s *callStream) Read(p []byte) (int, error) {
-	n, err := s.Stream.Read(p)
-	if s.head == nil {
-		return n, err
-	}
-	s.head = append(s.head, p[:n]...)
-	switch {
-	case bytes.Contains(s.head, rekeyMethod):
-		s.head = nil
-		s.rekey.Store(true)
-		if s.fail.take() {
-			switch failMode(s.fail.mode.Load()) {
-			case failSlow:
-				time.Sleep(slowCall)
-				return n, err
-			case failLose:
-				s.lose.Store(true)
-				return n, err
-			case failHold:
-				// The relay keeps the call until the agent stops to read the answer.
-				_ = s.Stream.SetReadDeadline(time.Time{})
-				_, _ = io.Copy(io.Discard, s.Stream)
-				select {
-				case <-s.Stream.Context().Done():
-				case <-time.After(time.Minute):
-				}
-			}
-			s.CancelWrite(0)
-			s.Stream.CancelRead(0)
-			return 0, errors.New("the test resets the Rekey call")
-		}
-	case len(s.head) >= maxCallHead:
-		s.head = nil
-	}
-	return n, err
-}
-
-// Write loses the answer of a call when lose is set. It counts the answers of Rekey calls that
-// refused SPIs; their frames are [0x02][length uvarint][KeysResponse].
-func (s *callStream) Write(p []byte) (int, error) {
-	if s.lose.Load() {
-		s.CancelWrite(0)
-		return 0, errors.New("the test loses the Rekey answer")
-	}
-	if s.rekey.Load() {
-		s.out = append(s.out, p...)
-		for len(s.out) > 1 {
-			l, n := binary.Uvarint(s.out[1:])
-			if n <= 0 || uint64(len(s.out)-1-n) < l {
-				break
-			}
-			msg := s.out[1+n : 1+n+int(l)]
-			var res dp.KeysResponse
-			if s.out[0] == 0x02 && proto.Unmarshal(msg, &res) == nil && len(res.GetRefusedSpis()) > 0 {
-				s.fail.refused.Add(1)
-			}
-			s.out = s.out[1+n+int(l):]
-		}
-	}
-	return s.Stream.Write(p)
 }
 
 func (s *callStream) end() {

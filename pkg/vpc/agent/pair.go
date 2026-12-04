@@ -253,8 +253,6 @@ type pair struct {
 	keyN    uint64
 	keyQ    []keyJob
 	keyCall bool
-	keyEnds map[uint64]time.Time // The end of the SAs that each renewal that waits replaces.
-	keyEndT *time.Timer          // At the earliest of keyEnds, the channel ends.
 	tries   map[uint64]int
 	applies map[uint64]chan keysOut
 	// heldKeys and heldCands are the calls of the peer before openOK. The peer can call as soon as
@@ -291,7 +289,7 @@ type pair struct {
 func newPair(a *Agent, up *proc.Mailbox, st pairStart) *pair {
 	p := &pair{
 		pairStart: st, a: a, mb: proc.NewMailbox(0), up: up, wait: minBackoff,
-		tries: map[uint64]int{}, applies: map[uint64]chan keysOut{}, keyEnds: map[uint64]time.Time{},
+		tries: map[uint64]int{}, applies: map[uint64]chan keysOut{},
 		passed: map[netip.AddrPort]time.Duration{}, testing: map[netip.AddrPort]bool{},
 	}
 	// The pair ends with endMsg, so the end of the root context does not end its tasks first.
@@ -326,9 +324,6 @@ func (p *pair) run() {
 		case <-timerC(p.certEnd):
 			p.certEnd = nil
 			p.end(dp.PeerCloseCode_PEER_CLOSE_CODE_CERT, "peer cert expired")
-		case <-timerC(p.keyEndT):
-			p.keyEndT = nil
-			p.end(dp.PeerCloseCode_PEER_CLOSE_CODE_UNSPECIFIED, "peer did not take the new receive SAs before the old SAs ended")
 		}
 	}
 	p.mb.Close()
@@ -886,27 +881,7 @@ func (p *pair) rekeyMsg(m rekeyMsg) {
 		p.tries[attempt] = 0
 	}
 	p.keyQ = append(p.keyQ, keyJob{attempt, m.req})
-	if !m.ends.IsZero() {
-		p.keyEnds[attempt] = m.ends
-		p.armKeyEnd()
-	}
 	p.callKeys()
-}
-
-// armKeyEnd arms the timer at the earliest end in keyEnds. A renewal that does not end before the SAs
-// that it replaces ends the channel: the direct path stops, and the traffic goes on the relay route.
-func (p *pair) armKeyEnd() {
-	stopTimer(p.keyEndT)
-	p.keyEndT = nil
-	var first time.Time
-	for _, e := range p.keyEnds {
-		if first.IsZero() || e.Before(first) {
-			first = e
-		}
-	}
-	if !first.IsZero() {
-		p.keyEndT = time.NewTimer(time.Until(first))
-	}
 }
 
 // callKeys starts the next Keys call, one at a time.
@@ -936,10 +911,6 @@ func (p *pair) keysDone(m keysDone) {
 		return
 	case len(m.refused) == 0:
 		delete(p.tries, m.attempt)
-		if _, ok := p.keyEnds[m.attempt]; ok {
-			delete(p.keyEnds, m.attempt)
-			p.armKeyEnd()
-		}
 		if !p.rxReady {
 			p.rxReady = true
 			p.tryTests()
@@ -1211,10 +1182,10 @@ func (p *pair) end(code dp.PeerCloseCode, reason string) {
 		p.chk = nil
 		c.mb.Send(endMsg{})
 	}
-	for _, t := range []*time.Timer{p.retry, p.openBy, p.certEnd, p.keyEndT} {
+	for _, t := range []*time.Timer{p.retry, p.openBy, p.certEnd} {
 		stopTimer(t)
 	}
-	p.retry, p.openBy, p.certEnd, p.keyEndT = nil, nil, nil, nil
+	p.retry, p.openBy, p.certEnd = nil, nil, nil
 	var qc *quic.Conn
 	if c := p.cur; c != nil {
 		qc = c.qc

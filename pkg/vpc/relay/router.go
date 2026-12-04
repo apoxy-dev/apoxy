@@ -6,7 +6,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"maps"
 	"net/netip"
@@ -198,9 +197,6 @@ func NewRouter(cfg Config) (*Router, error) {
 		if interval = *cfg.TableWriteInterval; interval < 0 {
 			return nil, errors.New("relay config has a negative table write interval")
 		}
-	}
-	if m := cfg.MasterKeyLifetime; m != 0 && m < MinMasterKeyLifetime {
-		return nil, fmt.Errorf("relay config has a master key lifetime below %v: %v", MinMasterKeyLifetime, m)
 	}
 	k, err := newKeyEngine(cfg.Target, cfg.MasterKeyLifetime)
 	if err != nil {
@@ -773,8 +769,7 @@ func (r *Router) answerStats(ask uint64) {
 func (r *Router) tick(now time.Time) {
 	ticks, rx := r.keys.tick(bg, now, keyDeletes(r.pending))
 	for _, kt := range ticks {
-		// The peer gets a rekey after its Write, and the SAs that it replaces can end V after a master
-		// key change, so a rekey does not wait for the mark.
+		// The peer gets a rekey only after its Write, so a rekey does not wait for the mark.
 		r.addTables(kt.b, kt.rekey != nil, func(err error) {
 			if err != nil {
 				slog.Warn("Failed to write keys entries", "port", kt.port, "error", err)

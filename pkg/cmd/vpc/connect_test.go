@@ -327,9 +327,9 @@ func TestMasterKeyLifetime(t *testing.T) {
 		{name: "no config"},
 		{name: "masterKeyLifetime omitted", cfg: &configv1alpha1.Config{VPC: &configv1alpha1.VPCConfig{}}},
 		{
-			name: "masterKeyLifetime 1m",
-			cfg:  &configv1alpha1.Config{VPC: &configv1alpha1.VPCConfig{MasterKeyLifetime: &metav1.Duration{Duration: time.Minute}}},
-			want: time.Minute,
+			name: "masterKeyLifetime 15m",
+			cfg:  &configv1alpha1.Config{VPC: &configv1alpha1.VPCConfig{MasterKeyLifetime: &metav1.Duration{Duration: 15 * time.Minute}}},
+			want: 15 * time.Minute,
 		},
 	}
 	for _, tc := range cases {

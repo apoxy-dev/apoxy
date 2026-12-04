@@ -238,8 +238,6 @@ type envOpts struct {
 	quicSend func(net.PacketConn) net.PacketConn
 	// interval is the table write interval of the relay. nil is the default.
 	interval *time.Duration
-	// masterLife is the master key lifetime of the relay. Zero is the default.
-	masterLife time.Duration
 	// writes, when set, is the data plane target of the relay: it keeps each Write.
 	writes *writeLog
 }
@@ -289,7 +287,6 @@ func newEnvWith(t testing.TB, o envOpts) *env {
 		Target:             target,
 		LaneSources:        3,
 		TableWriteInterval: o.interval,
-		MasterKeyLifetime:  o.masterLife,
 	})
 	require.NoError(t, err)
 	e.r.OnAttachmentEnd(func(s relay.AttachmentStats) { e.ends <- s })
@@ -814,45 +811,6 @@ func (a *agent) upCheck(e *env, sock *net.UDPConn) {
 	a.waitCheck(sock, c, bfdl.StateInit)
 	a.sendCheck(e, sock, c)
 	a.waitCheck(sock, c, bfdl.StateUp)
-}
-
-// keepCheck brings the PSP path check of the relay to Up from sock, and keeps it Up until the test
-// ends: it sends a BFD packet each 300 ms and gives the packets of the relay to its end.
-func (a *agent) keepCheck(e *env, sock *net.UDPConn) {
-	a.t.Helper()
-	c := p2p.NewCheck(p2p.RoleAgent, time.Second)
-	a.t.Cleanup(c.Close)
-	a.sendCheck(e, sock, c)
-	a.waitCheck(sock, c, bfdl.StateInit)
-	a.sendCheck(e, sock, c)
-	a.waitCheck(sock, c, bfdl.StateUp)
-	probe, done, stopped := p2p.Probe{SID: a.keys.SID, Counter: a.probes}, make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(stopped)
-		buf := make([]byte, 2048)
-		for {
-			select {
-			case <-done:
-				return
-			default:
-			}
-			_, _ = sock.WriteToUDP(c.Append(nil, probe, &a.keys.Dialer), e.data)
-			_ = sock.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
-			for {
-				n, err := sock.Read(buf)
-				if err != nil {
-					break
-				}
-				if pr, err := p2p.OpenProbe(buf[:n], &a.keys.Listener); err == nil && pr.Reply && pr.BFD != nil {
-					c.Receive(pr)
-				}
-			}
-		}
-	}()
-	a.t.Cleanup(func() {
-		close(done)
-		<-stopped
-	})
 }
 
 // loseCheck sends Down from a new agent end to the check of the relay, which is Up, and waits for

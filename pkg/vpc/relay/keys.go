@@ -3,7 +3,6 @@
 package relay
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -51,14 +50,14 @@ type portKeys struct {
 	tx      *keys.TxPeer
 	mtu     int
 	session uint64
-	// rxSPIs has the SPIs of the RX entries that the port must have in the data plane, and the last
-	// end time that the root wrote for each. Each tick deletes the other RX entries of the data plane.
-	rxSPIs map[uint32]int64
+	// rxSPIs has the SPIs of the RX entries that the port must have in the data plane. Each tick
+	// deletes the other RX entries that the data plane has.
+	rxSPIs map[uint32]struct{}
 	// txSPIs has the SPI of the TX entry of each lane in the data plane, or 0.
 	txSPIs [dpLanes]uint32
-	// rxLanes has the SPI of the current relay SA of each lane, or 0. rekeyAt is the sequence
-	// number at which the SA of lane 0 is due for a rekey.
-	rxLanes [keys.MaxLanes]uint32
+	// cur is the SPI of the current relay SA and the sequence number at which it is due for a
+	// rekey.
+	cur     uint32
 	rekeyAt uint32
 }
 
@@ -66,18 +65,12 @@ type portKeys struct {
 // and one sender, as in the relay before the data plane, so that the SPIs never clash. Each port
 // has its own receive peer and send peer. The data plane holds the SAs. The engine gives the SPIs
 // and the keys and the times of the rekeys.
-//
-// An RX entry ends at the expiry of its SA plus the SA lifetime: the tick deletes it at the expiry,
-// and the end time stops it only when that delete does not come.
 type keyEngine struct {
-	t       dp.Target
-	table   *engine.RxTable
-	recv    *keys.Receiver
-	send    *keys.Sender
-	ports   map[uint64]*portKeys
-	overlap time.Duration // The time that the SAs of the old master key stay after a change.
-	changes uint64        // The master key changes that tick saw.
-	oldEnd  time.Time     // The end of the SAs of the old master key after the last change.
+	t     dp.Target
+	table *engine.RxTable
+	recv  *keys.Receiver
+	send  *keys.Sender
+	ports map[uint64]*portKeys
 }
 
 // newKeyEngine returns a key engine on t whose master key changes at the age masterLife. Zero means
@@ -95,9 +88,7 @@ func newKeyEngine(t dp.Target, masterLife time.Duration) (*keyEngine, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The receiver ends the SAs of the old master key V = min(L, M)/4 after a change.
-	overlap := min(table.Lifetime(), cmp.Or(masterLife, keys.DefaultMasterLifetime)) / 4
-	return &keyEngine{t: t, table: table, recv: recv, send: send, ports: map[uint64]*portKeys{}, overlap: overlap}, nil
+	return &keyEngine{t: t, table: table, recv: recv, send: send, ports: map[uint64]*portKeys{}}, nil
 }
 
 // maxUDP is the largest UDP payload of a sealed packet to an agent.
@@ -121,7 +112,7 @@ func (k *keyEngine) offer(port uint64, vni uint32, mtu int, tx keys.Request, now
 		p.Revoke()
 		return b, keys.Request{}, nil, false, nil, rpc.Errorf(rpc.Unavailable, "relay SAs: %v", err)
 	}
-	pk := &portKeys{rx: p, tx: k.send.NewPeer(), mtu: mtu, session: accessSession, rxSPIs: map[uint32]int64{}}
+	pk := &portKeys{rx: p, tx: k.send.NewPeer(), mtu: mtu, session: accessSession, rxSPIs: map[uint32]struct{}{}}
 	refused, err := pk.tx.Apply(tx, now)
 	if err != nil || pk.tx.SA(0) == nil {
 		pk.rx.Revoke()
@@ -132,7 +123,7 @@ func (k *keyEngine) offer(port uint64, vni uint32, mtu int, tx keys.Request, now
 		return b, keys.Request{}, refused, false, nil, nil
 	}
 	var nb batch
-	if _, err = k.addRx(&nb, port, pk, req.SAs, now); err == nil {
+	if err = k.addRx(&nb, port, pk, req.SAs, now); err == nil {
 		err = k.syncTx(&nb, port, pk, tx.SAs)
 	}
 	if err != nil {
@@ -179,7 +170,7 @@ func (k *keyEngine) trunkPort(port, session uint64) (*portKeys, batch, error) {
 	if err != nil {
 		return nil, nil, rpc.Errorf(rpc.Unavailable, "failed to delete keys entries: %v", err)
 	}
-	pk := &portKeys{tx: k.send.NewPeer(), mtu: trunkMTU, session: session, rxSPIs: map[uint32]int64{}}
+	pk := &portKeys{tx: k.send.NewPeer(), mtu: trunkMTU, session: session, rxSPIs: map[uint32]struct{}{}}
 	k.ports[port] = pk
 	return pk, b, nil
 }
@@ -241,9 +232,7 @@ func (k *keyEngine) rxUpdates(b *batch, port uint64, pk *portKeys, sas []keys.SA
 		}
 		delete(pk.rxSPIs, spi)
 	}
-	// The SAs that an offer replaces keep the end times of their entries: only a tick reads the
-	// data plane, and a MODIFY of an entry that is not there fails the Write.
-	if _, err := k.addRx(&nb, port, pk, sas, now); err != nil {
+	if err := k.addRx(&nb, port, pk, sas, now); err != nil {
 		return rpc.Errorf(rpc.Unavailable, "failed to write keys entries: %v", err)
 	}
 	*b = append(*b, nb...)
@@ -302,57 +291,23 @@ func (k *keyEngine) close(port uint64) (batch, error) {
 	return b, nil
 }
 
-// addRx adds to b the RX entries of the new relay SAs of port, which the engine made at now, and
-// returns the SPIs of the SAs that they replace. Each entry ends at its expiry plus the SA lifetime.
-func (k *keyEngine) addRx(b *batch, port uint64, pk *portKeys, sas []keys.SA, now time.Time) ([]uint32, error) {
-	var replaced []uint32
+// addRx adds the RX entries of the new relay SAs of port to b. The engine made the SAs at now, and
+// each entry ends when its SA expires.
+func (k *keyEngine) addRx(b *batch, port uint64, pk *portKeys, sas []keys.SA, now time.Time) error {
 	for _, sa := range sas {
-		end := now.Add(sa.ExpiresIn + k.table.Lifetime()).UnixNano()
 		if err := b.keys(p4.Update_INSERT, &dpv1.PspSaEntry{
 			Direction: dpv1.PspSaDirection_PSP_SA_DIRECTION_RX, Spi: sa.SPI, Key: sa.Key,
-			Port: port, Session: pk.session, Lane: uint32(sa.Lane), EndUnixNano: end,
+			Port: port, Session: pk.session, Lane: uint32(sa.Lane), EndUnixNano: now.Add(sa.ExpiresIn).UnixNano(),
 		}); err != nil {
-			return nil, err
+			return err
 		}
-		pk.rxSPIs[sa.SPI] = end
-		if prev := pk.rxLanes[sa.Lane]; prev != 0 && prev != sa.SPI {
-			replaced = append(replaced, prev)
-		}
-		pk.rxLanes[sa.Lane] = sa.SPI
+		pk.rxSPIs[sa.SPI] = struct{}{}
 		if sa.Lane == 0 {
 			limit := pspwire.PacketLimit(pk.mtu)
-			pk.rekeyAt = limit - limit/4
+			pk.cur, pk.rekeyAt = sa.SPI, limit-limit/4
 		}
 	}
-	return replaced, nil
-}
-
-// endReplaced returns the MODIFYs that move the end of each RX entry of port in read and replaced to
-// ends, the expiry of the replaced SAs, plus the SA lifetime. It never moves an end time later.
-func (k *keyEngine) endReplaced(port uint64, pk *portKeys, replaced []uint32, ends time.Time, read map[uint32]*dpv1.PspSaEntry) (batch, error) {
-	if ends.IsZero() {
-		return nil, nil
-	}
-	var b batch
-	for _, spi := range replaced {
-		se := read[spi]
-		last, held := pk.rxSPIs[spi]
-		if se == nil || !held || se.GetPort() != port || se.GetSession() != pk.session {
-			continue
-		}
-		next := min(ends.Add(k.table.Lifetime()).UnixNano(), last)
-		if have := se.GetEndUnixNano(); have != 0 && next >= have {
-			continue
-		}
-		if err := b.keys(p4.Update_MODIFY, &dpv1.PspSaEntry{
-			Direction: dpv1.PspSaDirection_PSP_SA_DIRECTION_RX, Spi: spi,
-			Port: port, Session: pk.session, Lane: se.GetLane(), EndUnixNano: next,
-		}); err != nil {
-			return nil, err
-		}
-		pk.rxSPIs[spi] = next
-	}
-	return b, nil
+	return nil
 }
 
 // syncTx adds to b the changes of the TX entries of port to the SAs that its sender holds now.
@@ -487,8 +442,7 @@ type keyTick struct {
 // entries in deleting, whose deletes wait for their write. These
 // deletes go in their own result, so that they do not fail with a rekey. It returns the results of
 // the ports with a change, and the receive counts of each port. A LoadTarget also gets a sample of
-// the receive rates, for the placement of new sessions. The MODIFYs of the end times of the replaced
-// RX entries go in their own result too.
+// the receive rates, for the placement of new sessions.
 func (k *keyEngine) tick(ctx context.Context, now time.Time, deleting map[keyRef]struct{}) ([]keyTick, map[uint64]*rxValue) {
 	if lt, ok := k.t.(LoadTarget); ok {
 		lt.SampleLoad(now)
@@ -501,9 +455,6 @@ func (k *keyEngine) tick(ctx context.Context, now time.Time, deleting map[keyRef
 	ups, err := k.recv.Tick(now)
 	if err != nil {
 		slog.Warn("Failed to rekey relay SAs", "error", err)
-	}
-	if n := k.recv.Stats().Rotations; n != k.changes {
-		k.changes, k.oldEnd = n, now.Add(k.overlap)
 	}
 	k.send.Expire(now)
 	byPeer := map[*keys.Peer]uint64{}
@@ -520,30 +471,21 @@ func (k *keyEngine) tick(ctx context.Context, now time.Time, deleting map[keyRef
 		}
 	}
 	rekeyed := map[uint64]keys.Request{}
-	// ends has the latest expiry of the SAs that the rekey of each port replaces.
-	ends := map[uint64]time.Time{}
 	for _, u := range ups {
 		if port, ok := byPeer[u.Peer]; ok {
 			rekeyed[port] = keys.Request{Op: keys.OpRekey, SAs: u.SAs}
-			ends[port] = u.Ends
 		}
 	}
 	rx := map[uint64]*rxValue{}
-	// gone has the keys entries to delete, by port. read has the RX entries of the Read that no
-	// delete waits for.
+	// gone has the keys entries to delete, by port.
 	gone := map[uint64][]*dpv1.PspSaEntry{}
-	read := map[uint32]*dpv1.PspSaEntry{}
 	for _, se := range entries {
-		_, del := deleting[refOf(se)]
-		if !del && !k.holds(se) {
+		if _, ok := deleting[refOf(se)]; !ok && !k.holds(se) {
 			gone[se.GetPort()] = append(gone[se.GetPort()], se)
 		}
 		pk := k.ports[se.GetPort()]
 		if pk == nil || se.GetDirection() != dpv1.PspSaDirection_PSP_SA_DIRECTION_RX {
 			continue
-		}
-		if !del {
-			read[se.GetSpi()] = se
 		}
 		v := rx[se.GetPort()]
 		if v == nil {
@@ -553,29 +495,20 @@ func (k *keyEngine) tick(ctx context.Context, now time.Time, deleting map[keyRef
 		v.sas = append(v.sas, &dpv1.SAStats{Spi: se.GetSpi(), Packets: se.GetPackets(), Seq: se.GetSeq()})
 		v.packets += se.GetPackets()
 		// The engine sees no packet, so the root rekeys an SA at its packet limit.
-		if _, due := rekeyed[se.GetPort()]; !due && pk.rx != nil && se.GetSpi() == pk.rxLanes[0] && se.GetSeq() >= pk.rekeyAt {
+		if _, due := rekeyed[se.GetPort()]; !due && pk.rx != nil && se.GetSpi() == pk.cur && se.GetSeq() >= pk.rekeyAt {
 			if req, err := pk.rx.Offer(now); err == nil {
 				rekeyed[se.GetPort()] = keys.Request{Op: keys.OpRekey, SAs: req.SAs}
-				// The SA that an offer replaces ends at most 1/4 of the lifetime later, and the SAs of
-				// the old master key end at oldEnd.
-				ends[se.GetPort()] = now.Add(k.table.Lifetime() / 4)
-				if now.Before(k.oldEnd) && k.oldEnd.Before(ends[se.GetPort()]) {
-					ends[se.GetPort()] = k.oldEnd
-				}
 			}
 		}
 	}
 	var out []keyTick
 	for port, pk := range k.ports {
-		var b, mods batch
+		var b batch
 		var err error
 		had := pk.txSPIs[0]
 		req, due := rekeyed[port]
 		if due {
-			var replaced []uint32
-			if replaced, err = k.addRx(&b, port, pk, req.SAs, now); err == nil {
-				mods, err = k.endReplaced(port, pk, replaced, ends[port], read)
-			}
+			err = k.addRx(&b, port, pk, req.SAs, now)
 		}
 		if err == nil {
 			err = k.syncTx(&b, port, pk, nil)
@@ -590,9 +523,6 @@ func (k *keyEngine) tick(ctx context.Context, now time.Time, deleting map[keyRef
 		}
 		if len(b) > 0 || kt.rekey != nil || kt.expired {
 			out = append(out, kt)
-		}
-		if len(mods) > 0 {
-			out = append(out, keyTick{port: port, session: pk.session, b: mods})
 		}
 	}
 	for port, ses := range gone {

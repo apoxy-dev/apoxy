@@ -602,10 +602,10 @@ func TestTableWriteFailedRxDelete(t *testing.T) {
 			t1 := time.Now()
 			spi := a.txSPI
 
-			// The RX entry ends at the expiry of the relay SA plus the SA lifetime.
+			// The RX entry ends when the relay SA expires.
 			se := log.keysEntry(t, rxDir, spi)
 			require.NotNil(t, se)
-			assert.WithinRange(t, time.Unix(0, se.GetEndUnixNano()), t0.Add(2*engine.DefaultLifetime), t1.Add(2*engine.DefaultLifetime))
+			assert.WithinRange(t, time.Unix(0, se.GetEndUnixNano()), t0.Add(engine.DefaultLifetime), t1.Add(engine.DefaultLifetime))
 			p := packet(addr(t, resA), addr(t, resB), 100)
 			a.sendPSP(e, sock, p)
 			require.Equal(t, p, b.recvFrame(wait))
@@ -1156,62 +1156,4 @@ func TestTableWriteMeshOrder(t *testing.T) {
 		return slices.ContainsFunc(m.GetRouteDelta().GetAdd(), func(r *dpv1.Route) bool { return r.GetPrefix() == prefix })
 	})
 	assert.True(t, at.After(route.end), "route at the agent at %v, before the end %v of the Write of the route", at, route.end)
-}
-
-// TestTableWriteMasterKeyChange runs a relay with the least master key lifetime. The Write of the
-// rekey after the change does not wait for the mark of the write interval, and a refused MODIFY of
-// the old RX entry does not stop the new entry and the rekey of the agent.
-func TestTableWriteMasterKeyChange(t *testing.T) {
-	t.Parallel()
-	const rxDir = dpv1.PspSaDirection_PSP_SA_DIRECTION_RX
-	isModify := isKeysIn(p4.Update_MODIFY, rxDir)
-	cases := []struct {
-		name     string
-		interval time.Duration
-		badMod   bool // The data plane refuses each Write with a MODIFY of an RX keys entry.
-	}{
-		// Agent b attaches 10 s before the change, so the mark after its write comes after the wait.
-		{name: "the mark of the write interval is far: the rekey does not wait for it", interval: 30 * time.Second},
-		{name: "the data plane refuses the MODIFY of the old entry: the rekey goes", interval: relay.DefaultTableWriteInterval, badMod: true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			log := &writeLog{}
-			if tc.badMod {
-				log.bad = func(us []*p4.Update) bool { return slices.ContainsFunc(us, isModify) }
-			}
-			start := time.Now()
-			e := newEnvWith(t, envOpts{interval: &tc.interval, writes: log, masterLife: relay.MinMasterKeyLifetime})
-			a := e.dial(t, "agent-a")
-			a.open(dpv1.Mode_MODE_PSP)
-			a.attach()
-			sock := pspSocket(t)
-			a.toPSP(e, sock, 1)
-			a.keepCheck(e, sock)
-			old, before := a.txSPI, len(a.all(isRekey))
-			time.Sleep(time.Until(start.Add(relay.MinMasterKeyLifetime - 10*time.Second)))
-			b := e.dial(t, "agent-b")
-			b.open(dpv1.Mode_MODE_QUIC)
-			b.attach()
-
-			// The relay changes its master key at the least lifetime after its first tick, and rekeys
-			// the SA of a in V/2 = 7.5 s.
-			var rk *dpv1.KeysRequest
-			require.Eventually(t, func() bool {
-				if all := a.all(isRekey); len(all) > before {
-					rk = all[before].GetRekey()
-					return true
-				}
-				return false
-			}, time.Until(start.Add(relay.MinMasterKeyLifetime*9/8+5*time.Second)), 10*time.Millisecond, "no rekey after the master key change")
-			sas := rk.GetRekey().GetSas()
-			require.Len(t, sas, 1)
-			assert.NotEqual(t, old, sas[0].GetSpi(), "the SPI of the rekey")
-			assert.NotNil(t, log.keysEntry(t, rxDir, sas[0].GetSpi()), "the RX entry of the new relay SA")
-			if tc.badMod {
-				assert.NotEmpty(t, log.with(isModify), "Writes with the MODIFY of the old entry")
-			}
-		})
-	}
 }

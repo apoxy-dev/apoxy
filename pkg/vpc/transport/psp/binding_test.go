@@ -584,54 +584,87 @@ func TestRekeyInFlight(t *testing.T) {
 	}
 }
 
-// TestMasterKeyChange runs 3 master key changes of 1 min with a Tick each second: the rekeys come in
-// V/2 = 7.5 s, the old SAs end at V = 15 s, and a packet sealed before each Tick opens after it. Then
-// a change in V deletes the SAs of the master key before it at once.
+// TestMasterKeyChange checks 3 master key changes, 11 min apart, with a Tick each second. One SA
+// lifetime after each change, no SA of the old master key may be left. a does not get one rekey of
+// b, so its packets to b must open until the SA that the rekey replaced expires, and not after.
 func TestMasterKeyChange(t *testing.T) {
-	const master, changes = time.Minute, 3
+	const master, changes = 11 * time.Minute, 3
 	a, b := newPairWith(t, "udp4", Config{MasterKeyLifetime: master}, 1)
+	life := a.b.table.Lifetime()
+	seal := func(n *node) []byte { // nil when n has no transmit SA.
+		phy := make([]byte, 2048)
+		m, _ := (&driver{b: n.b}).VirtToPhy(packet(n.v4, n.other.v4, 17, 1, 9, 500), phy)
+		if m == 0 {
+			return nil
+		}
+		return phy[addrLen:m]
+	}
 	start := time.Now()
-	offer(t, start, a, b)
-	v := min(a.b.table.Lifetime(), master) / 4
+	spis := map[*node][]uint32{}  // The receive SPIs that each node made.
+	last := map[*node]time.Time{} // The time of the last SAs of each node.
+	for _, n := range []*node{a, b} {
+		req, err := n.peer.Offer(start)
+		require.NoError(t, err)
+		require.NoError(t, give(n.other, req, start))
+		spis[n], last[n] = append(spis[n], req.SAs[0].SPI), start
+	}
 	rotations, forced := testutil.ToFloat64(keyRotations), testutil.ToFloat64(keyForced)
 	ups := 0
-	for now := start.Add(time.Second); !now.After(start.Add(changes*master + v)); now = now.Add(time.Second) {
-		var inFlight [2][]byte
-		for i, n := range []*node{a, b} {
-			phy := make([]byte, 2048)
-			m, _ := (&driver{b: n.b}).VirtToPhy(packet(n.v4, n.other.v4, 17, 1, 9, 500), phy)
-			require.NotZero(t, m)
-			inFlight[i] = phy[addrLen:m]
-		}
-		since := now.Sub(start) % master
+	var ends time.Time // The expiry of the replaced SA of b that a still sends with, or zero.
+	skipped := false
+	for now := start.Add(time.Second); !now.After(start.Add(changes*master + life)); now = now.Add(time.Second) {
+		inFlight, held := [2][]byte{seal(a), seal(b)}, ends
+		since := now.Sub(start)
+		cur := int(since/master) % 2
 		for _, x := range []*node{a, b} {
 			got, _, err := x.b.Tick(now)
 			require.NoError(t, err)
 			for _, u := range got {
-				require.Greater(t, now.Sub(start), master, "a rekey before the first change")
-				assert.LessOrEqual(t, since, v/2+time.Second, "the rekey at %v comes in V/2 after the change", now.Sub(start))
-				assert.Equal(t, now.Add(-since).Add(v), u.Ends, "the end of the SAs that the rekey at %v replaces", now.Sub(start))
-				require.NoError(t, give(x.other, u.Request, now))
+				assert.Equal(t, life*3/4, now.Sub(last[x]), "the time of the rekey at %v after the SAs before it", since)
+				for _, sa := range u.SAs {
+					assert.Equal(t, cur, pspwire.MasterKeyIndex(sa.SPI), "the master key of the rekey at %v", since)
+					spis[x] = append(spis[x], sa.SPI)
+				}
+				if x == b && !skipped && since > master {
+					// a does not get the first rekey of b after the first change.
+					skipped, ends = true, last[x].Add(life)
+				} else {
+					if x == b {
+						ends = time.Time{}
+					}
+					require.NoError(t, give(x.other, u.Request, now))
+				}
+				last[x] = now
 				ups++
 			}
-			if now.Sub(start) >= master && since < v {
-				assert.Equal(t, now.Add(-since).Add(v), x.b.OldKeyEnd(now), "the end of the old SAs at %v", now.Sub(start))
-			} else {
-				assert.Zero(t, x.b.OldKeyEnd(now), "the end of the old SAs at %v", now.Sub(start))
+			if since > master && since%master == life {
+				for _, spi := range spis[x] {
+					_, ok := x.b.table.Stats(spi)
+					assert.False(t, ok && pspwire.MasterKeyIndex(spi) != cur, "SA %#x of the old master key one SA lifetime after the change at %v", spi, since-life)
+				}
 			}
 		}
-		require.NotNil(t, open(b.b, inFlight[0]), "the packet of a at %v", now.Sub(start))
-		require.NotNil(t, open(a.b, inFlight[1]), "the packet of b at %v", now.Sub(start))
+		if !held.IsZero() && !now.Before(held) {
+			require.True(t, inFlight[0] == nil || open(b.b, inFlight[0]) == nil, "the packet of a at %v with the SA that ended at %v", since, held.Sub(start))
+		} else {
+			require.NotNil(t, inFlight[0], "the packet of a at %v", since)
+			require.NotNil(t, open(b.b, inFlight[0]), "the packet of a at %v", since)
+		}
+		require.NotNil(t, inFlight[1], "the packet of b at %v", since)
+		require.NotNil(t, open(a.b, inFlight[1]), "the packet of b at %v", since)
 	}
-	assert.Equal(t, 2*changes, ups, "rekeys")
+	require.True(t, skipped, "a rekey of b that a did not get")
+	assert.Equal(t, 2*int((changes*master+life)/(life*3/4)), ups, "rekeys")
 	assert.Equal(t, float64(2*changes), testutil.ToFloat64(keyRotations)-rotations, "master key changes in the metric")
 	assert.Zero(t, testutil.ToFloat64(keyForced)-forced, "forced deletes in the metric")
 
-	// The SA of b in a has the current master key. Two changes in V delete it at the second one.
-	now := start.Add(changes*master + 2*v)
+	// The receive SA of a that b sends with uses the current master key. Two more changes in one SA
+	// lifetime must delete it at the second change, and the metric must count it as forced.
+	now := start.Add(changes*master + life)
 	require.NoError(t, a.b.Rotate(now))
+	pkt := seal(b)
 	require.NoError(t, a.b.Rotate(now.Add(time.Second)))
-	assert.Equal(t, now.Add(time.Second).Add(v), a.b.OldKeyEnd(now.Add(time.Second)), "the end of the old SAs after the second change")
+	assert.Nil(t, open(a.b, pkt), "a packet of the SA that the second change deleted")
 	assert.Equal(t, float64(2*changes+2), testutil.ToFloat64(keyRotations)-rotations, "master key changes in the metric")
 	assert.Equal(t, 1.0, testutil.ToFloat64(keyForced)-forced, "forced deletes in the metric")
 }

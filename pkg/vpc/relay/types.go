@@ -34,9 +34,6 @@ const (
 	noRouteInterval = time.Second
 	// DefaultTableWriteInterval is the table write interval of a Config with none.
 	DefaultTableWriteInterval = 100 * time.Millisecond
-	// MinMasterKeyLifetime is the least Config.MasterKeyLifetime, the same as on the agent. The
-	// old SAs end at a quarter of it, which is longer than the call timeout of an agent.
-	MinMasterKeyLifetime = time.Minute
 )
 
 // VPCKey is the key of a routing domain: one VPC of one project. The VPC name and the network ID
@@ -114,7 +111,7 @@ type Config struct {
 	// change at once.
 	TableWriteInterval *time.Duration
 	// MasterKeyLifetime is the age at which the relay changes the master key of its receive SAs.
-	// Zero means 1 h. The least value is MinMasterKeyLifetime.
+	// Zero means 1 h. It must be longer than the SA lifetime, 10 min.
 	MasterKeyLifetime time.Duration
 }
 

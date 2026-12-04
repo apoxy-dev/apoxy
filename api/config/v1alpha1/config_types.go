@@ -60,7 +60,8 @@ type VPCConfig struct {
 	// +optional
 	DirectPaths *bool `json:"directPaths,omitempty"`
 	// MasterKeyLifetime is the age at which the agent changes the master key of
-	// its receive keys. Omitted or 0 (the default) is 1h; the least is 1m.
+	// its receive keys. Omitted or 0 (the default) is 1h. It must be longer than
+	// the lifetime of a receive key, 10m.
 	// +optional
 	MasterKeyLifetime *metav1.Duration `json:"masterKeyLifetime,omitempty"`
 }
@@ -295,7 +296,8 @@ type RelayConfig struct {
 	// +optional
 	TableWriteInterval *metav1.Duration `json:"tableWriteInterval,omitempty"`
 	// MasterKeyLifetime is the age at which the relay changes the master key of
-	// its receive keys. Omitted or 0 (the default) is 1h; the least is 1m.
+	// its receive keys. Omitted or 0 (the default) is 1h. It must be longer than
+	// the lifetime of a receive key, 10m.
 	// +optional
 	MasterKeyLifetime *metav1.Duration `json:"masterKeyLifetime,omitempty"`
 }

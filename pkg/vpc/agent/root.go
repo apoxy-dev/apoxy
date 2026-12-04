@@ -13,6 +13,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/apoxy-dev/softpsp/engine"
+
 	"github.com/apoxy-dev/apoxy/pkg/vpc/identity"
 	"github.com/apoxy-dev/apoxy/pkg/vpc/internal/proc"
 	"github.com/apoxy-dev/apoxy/pkg/vpc/transport/psp"
@@ -143,8 +145,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	if n := a.cfg.Sessions; n < 0 || n > maxSessions {
 		return fmt.Errorf("sessions must be 1 to %d, got %d", maxSessions, n)
 	}
-	if m := a.cfg.MasterKeyLifetime; m != 0 && m < minMasterKeyLifetime {
-		return fmt.Errorf("master key lifetime must be 0 or at least %v, got %v", minMasterKeyLifetime, m)
+	// The receive SAs of the binding live engine.DefaultLifetime, and the master key must live
+	// longer. Refuse a bad value before the agent starts.
+	if m := a.cfg.MasterKeyLifetime; m != 0 && m <= engine.DefaultLifetime {
+		return fmt.Errorf("master key lifetime must be 0 or longer than the SA lifetime %v, got %v", engine.DefaultLifetime, m)
 	}
 	if err := a.cfg.Identity.Start(ctx); err != nil {
 		return fmt.Errorf("agent cert: %w", err)
@@ -435,12 +439,7 @@ func (r *root) handleLive(m any) {
 		r.routes(m)
 	case offerMsg:
 		req, err := m.peer.Offer(now)
-		var ends time.Time
-		if m.retry && r.b != nil {
-			// After a master key change, the SAs that the relay sends with end at the latest V later.
-			ends = r.b.OldKeyEnd(now)
-		}
-		keyReply(m.s, m.pr, rekeyMsg{peer: m.peer, attempt: m.attempt, req: req, err: err, ends: ends, retry: m.retry})
+		keyReply(m.s, m.pr, rekeyMsg{peer: m.peer, attempt: m.attempt, req: req, err: err})
 	case refusedMsg:
 		req, err := m.peer.Refused(m.spis, now)
 		keyReply(m.s, m.pr, rekeyMsg{peer: m.peer, attempt: m.attempt, req: req, err: err})
@@ -783,9 +782,9 @@ func (r *root) tick(now time.Time) {
 	}
 	for _, u := range ups {
 		if h := r.peerHome(u.Peer); h != nil {
-			h.s.mb.Send(rekeyMsg{peer: u.Peer, req: u.Request, ends: u.Ends})
+			h.s.mb.Send(rekeyMsg{peer: u.Peer, req: u.Request})
 		} else if rec := r.pairOf(u.Peer); rec != nil {
-			rec.p.mb.Send(rekeyMsg{peer: u.Peer, req: u.Request, ends: u.Ends})
+			rec.p.mb.Send(rekeyMsg{peer: u.Peer, req: u.Request})
 		}
 	}
 	for _, hd := range heads {
