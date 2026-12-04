@@ -742,6 +742,7 @@ func (r *Router) runTrunkKeys(c *mChild, m mKeys) {
 	r.addTables(b, false, func(err error) {
 		switch {
 		case err == nil:
+			r.keys.tell(c.port, done.offer.SAs)
 		case m.op == opClose:
 			slog.Warn("Failed to delete the keys entries of a trunk", "relay", c.name, "error", err)
 		case done.err == nil:

@@ -41,6 +41,7 @@ type writeLog struct {
 
 	mu     sync.Mutex
 	writes []loggedWrite
+	reads  []time.Time // The time at which each Read of keys entries returned.
 }
 
 // readHold holds the first Read of keys entries that starts at from or later: it closes held, and
@@ -61,14 +62,34 @@ func newReadHold(from time.Time) *readHold {
 func (h *readHold) free() { h.freeOnce.Do(func() { close(h.release) }) }
 
 func (w *writeLog) Read(ctx context.Context, req *p4.ReadRequest, each func(*p4.Entity)) error {
+	keys := slices.ContainsFunc(req.GetEntities(), func(e *p4.Entity) bool { return e.GetExternEntry() != nil })
 	h := w.hold.Load()
-	if h != nil && !time.Now().Before(h.from) && slices.ContainsFunc(req.GetEntities(), func(e *p4.Entity) bool { return e.GetExternEntry() != nil }) {
+	if h != nil && !time.Now().Before(h.from) && keys {
 		h.once.Do(func() {
 			close(h.held)
 			<-h.release
 		})
 	}
-	return w.SocketTarget.Read(ctx, req, each)
+	err := w.SocketTarget.Read(ctx, req, each)
+	if keys {
+		w.mu.Lock()
+		w.reads = append(w.reads, time.Now())
+		w.mu.Unlock()
+	}
+	return err
+}
+
+// readBefore returns the return time of the last Read of keys entries that returned before at.
+func (w *writeLog) readBefore(at time.Time) time.Time {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var last time.Time
+	for _, r := range w.reads {
+		if r.Before(at) {
+			last = r
+		}
+	}
+	return last
 }
 
 // loggedWrite is one Write of the relay.
@@ -563,9 +584,9 @@ func (w *writeLog) keysEntry(t *testing.T, dir dpv1.PspSaDirection, spi uint32) 
 	return got
 }
 
-// TestTableWriteFailedRxDelete checks a failed Write of the deletes of the keys entries of a
-// connection: a later tick of the key engine deletes the entries, and then a PSP packet of the
-// relay SA drops as an unknown SPI. After a path loss, the connection can change to PSP mode again.
+// TestTableWriteFailedRxDelete checks that the ticks repair a failed Write of the key deletes of a
+// connection. The TX entry must go also while the data plane refuses the RX delete. When the
+// refusal ends, the RX entry must go, and a packet with the old relay SA must drop.
 func TestTableWriteFailedRxDelete(t *testing.T) {
 	const rxDir, txDir = dpv1.PspSaDirection_PSP_SA_DIRECTION_RX, dpv1.PspSaDirection_PSP_SA_DIRECTION_TX
 	cases := []struct {
@@ -588,7 +609,8 @@ func TestTableWriteFailedRxDelete(t *testing.T) {
 				spi := refuse.Load()
 				return spi != 0 && slices.ContainsFunc(us, rxDeleteOf(spi))
 			}}
-			// The deletes of a tick wait 3 s for the mark, so two more ticks come while they wait.
+			// The write interval is 3 seconds, so the key deletes of the job wait. The next tick
+			// writes them before its Read.
 			e := newEnvWith(t, envOpts{interval: new(3 * time.Second), writes: log})
 			a := e.dial(t, "agent-a")
 			a.open(dpv1.Mode_MODE_PSP)
@@ -616,7 +638,13 @@ func TestTableWriteFailedRxDelete(t *testing.T) {
 			failed := log.firstAfter(t, th, rxDeleteOf(spi))
 			require.Error(t, failed.err)
 			require.NotNil(t, log.keysEntry(t, rxDir, spi), "the RX entry stays after the failed delete")
-			require.NotNil(t, log.keysEntry(t, txDir, a.rxSPI), "the TX entry stays after the failed delete")
+			// The first Write with the RX delete has it one time: the delete of the job, and no delete
+			// from a tick.
+			assert.Equal(t, 1, failed.count(rxDeleteOf(spi)), "RX deletes in the Write of the job")
+			// The RX and TX deletes of a tick are different events. When their Write fails, the root
+			// writes each event alone, so the TX entry goes while the RX delete is refused.
+			require.Eventually(t, func() bool { return log.keysEntry(t, txDir, a.rxSPI) == nil }, wait, 10*time.Millisecond,
+				"the TX entry while the data plane refuses the RX delete")
 			// The refusal ends in the Read of the next tick, after the root wrote each change alone.
 			hold := newReadHold(failed.end)
 			t.Cleanup(hold.free)
@@ -885,12 +913,13 @@ func TestTableWriteChain(t *testing.T) {
 	}
 }
 
-// TestTableWriteKeyChanges checks the changes of the key engine, here the delete of the TX entry of
-// an agent SA that expired: they wait for the next mark, and chain events that come in that time
-// write once with them.
+// TestTableWriteKeyChanges checks that the changes of a tick do not wait for the write interval.
+// Here the change is the delete of the TX entry of an expired agent SA. The changes of Rekey calls
+// that come while the tick waits for its Read must go in the same Write.
 func TestTableWriteKeyChanges(t *testing.T) {
-	// The interval is longer than the time to the tick after the expiry and the hold of its Read.
-	const interval = 4 * time.Second
+	// The write interval is longer than the time from the last Write to the end of the held Read of
+	// the tick after the expiry. So a Write before the end of the interval comes from the tick.
+	const interval = 6 * time.Second
 	cases := []struct {
 		name  string
 		burst int // The Rekey calls that come while the change waits.
@@ -908,7 +937,7 @@ func TestTableWriteKeyChanges(t *testing.T) {
 				bs[i].open(dpv1.Mode_MODE_QUIC)
 				bs[i].probe(e, pspSocket(t), 1)
 			}
-			// a changes to PSP mode with an agent SA that expires after 1.5s.
+			// The agent a changes to PSP mode with an SA that expires after 3 seconds.
 			a := e.dial(t, "agent-a")
 			a.open(dpv1.Mode_MODE_QUIC)
 			sock := pspSocket(t)
@@ -917,30 +946,33 @@ func TestTableWriteKeyChanges(t *testing.T) {
 			key := make([]byte, 16)
 			_, _ = rand.Read(key)
 			req := offer(0x1001, key, netID, 1)
-			req.GetOffer().GetSas()[0].ExpiresIn = durationpb.New(1500 * time.Millisecond)
+			req.GetOffer().GetSas()[0].ExpiresIn = durationpb.New(3 * time.Second)
+			// The SA ends in [from, expiry).
+			from := time.Now().Add(3 * time.Second)
 			_, err := a.rc.Rekey(t.Context(), req)
 			require.NoError(t, err)
-			expiry := time.Now().Add(1500 * time.Millisecond)
+			expiry := time.Now().Add(3 * time.Second)
 			a.keepPath(e, sock)
 
-			// A Write just before the expiry, so the delete of the TX entry waits for the mark.
-			time.Sleep(time.Until(expiry.Add(-200 * time.Millisecond)))
-			th := time.Now()
-			e.dial(t, "agent-h").open(dpv1.Mode_MODE_QUIC)
-			last := log.firstAfter(t, th, portsInsert)
+			// The last Write is the change to PSP mode. The timed write comes one interval after it, which
+			// is after the tick of the expiry.
+			time.Sleep(time.Until(from.Add(-2100 * time.Millisecond)))
+			ws := log.all()
+			require.NotEmpty(t, ws)
+			last := ws[len(ws)-1]
 			t1 := time.Now()
 			if tc.burst > 0 {
-				// The tick of the key engine after the expiry waits in its Read, and the Rekey calls
-				// come in that time.
-				hold := newReadHold(expiry.Add(50 * time.Millisecond))
+				// The next tick, before the expiry, waits in its Read until after the expiry, and the
+				// Rekey calls come in that time.
+				hold := newReadHold(time.Now())
 				t.Cleanup(hold.free)
 				log.hold.Store(hold)
-				require.True(t, time.Now().Before(hold.from), "the Write of agent-h came after the expiry")
 				select {
 				case <-hold.held:
 				case <-time.After(wait):
-					t.Fatal("no tick of the key engine after the expiry")
+					t.Fatal("no tick of the key engine before the expiry")
 				}
+				require.True(t, time.Now().Before(from), "the held tick came after the expiry")
 				errs := make(chan error, len(bs))
 				for i, b := range bs {
 					go func() {
@@ -948,7 +980,7 @@ func TestTableWriteKeyChanges(t *testing.T) {
 						errs <- err
 					}()
 				}
-				time.Sleep(time.Second)
+				time.Sleep(max(time.Second, time.Until(expiry.Add(100*time.Millisecond))))
 				t1 = time.Now()
 				hold.free()
 				for range bs {
@@ -970,13 +1002,15 @@ func TestTableWriteKeyChanges(t *testing.T) {
 				}
 			}
 			require.NotEmpty(t, after)
-			assert.Equal(t, del.start, after[0].start, "the first Write after the Write of agent-h has the key change")
+			assert.Equal(t, del.start, after[0].start, "the first Write after the change to PSP mode has the key change")
 			mark := last.end.Add(interval)
+			assert.True(t, del.start.Before(mark), "Write of the key change at %v, after the mark %v", del.start, mark)
+			// A tick writes its changes right after its Read, not before the Read of the next tick.
+			assert.Less(t, del.start.Sub(log.readBefore(del.start)), 500*time.Millisecond, "the Write of the key change after the Read of its tick")
 			if tc.burst == 0 {
-				assert.False(t, del.start.Before(mark), "Write of the key change at %v, before the mark %v", del.start, mark)
+				assert.Less(t, del.start.Sub(expiry), 2*time.Second, "the Write of the tick after the expiry")
 				return
 			}
-			assert.True(t, del.start.Before(mark), "Write of the burst at %v, after the mark %v", del.start, mark)
 			assert.Less(t, del.start.Sub(t1), 300*time.Millisecond, "the chain events write at once")
 			assert.Equal(t, tc.burst, del.count(isKeysIn(p4.Update_INSERT, dpv1.PspSaDirection_PSP_SA_DIRECTION_RX)), "RX inserts of the Rekey calls in the Write of the key change")
 			n := 0
@@ -1156,4 +1190,100 @@ func TestTableWriteMeshOrder(t *testing.T) {
 		return slices.ContainsFunc(m.GetRouteDelta().GetAdd(), func(r *dpv1.Route) bool { return r.GetPrefix() == prefix })
 	})
 	assert.True(t, at.After(route.end), "route at the agent at %v, before the end %v of the Write of the route", at, route.end)
+}
+
+// TestTableWriteTxRepair checks a Rekey call of lanes 0 and 1 whose TX INSERT of lane 1 the data
+// plane refuses. The call must fail, and the old TX entries of both lanes must stay, so that the
+// agent still opens the packets of the relay. When the refusal ends, a tick must change both lanes
+// to the SAs of the failed call, and the next Rekey call must pass.
+func TestTableWriteTxRepair(t *testing.T) {
+	const txDir = dpv1.PspSaDirection_PSP_SA_DIRECTION_TX
+	const spi = 0x1003 // The SPI of lane 0 of the refused change. Lane 1 has spi+0x10.
+	var refuse atomic.Bool
+	log := &writeLog{bad: func(us []*p4.Update) bool { return refuse.Load() && slices.ContainsFunc(us, txInsertOf(spi+0x10)) }}
+	e := newEnvWith(t, envOpts{writes: log})
+	a := e.dial(t, "agent-a")
+	a.open(dpv1.Mode_MODE_PSP)
+	resA := a.attach()
+	b := e.dial(t, "agent-b")
+	b.open(dpv1.Mode_MODE_QUIC)
+	resB := b.attach()
+	sock := pspSocket(t)
+	a.toPSP(e, sock, 1)
+	a.keepPath(e, sock)
+	// rekey changes the agent SAs of lanes 0 and 1 to s and s+0x10. use gives them to the agent.
+	rekey := func(s uint32, generation uint64) (use func(), err error) {
+		key, key1 := make([]byte, 16), make([]byte, 16)
+		_, _ = rand.Read(key)
+		_, _ = rand.Read(key1)
+		req := offer(s, key, netID, generation)
+		req.GetOffer().Sas = append(req.GetOffer().GetSas(), &dpv1.SA{Spi: s + 0x10, Key: key1, Vni: netID, ExpiresIn: durationpb.New(time.Hour), Lane: 1})
+		_, err = a.rc.Rekey(t.Context(), req)
+		return func() { a.rxSPI, a.rxKey, a.lanes = s, key, map[uint32][]byte{s + 0x10: key1} }, err
+	}
+	// recv checks that the agent opens a packet of the relay with its SAs.
+	recv := func(what string) {
+		p := packet(addr(t, resB), addr(t, resA), 100)
+		b.sendFrame(p)
+		assert.Equal(t, p, a.recvPSP(sock, wait), what)
+	}
+	// hold holds the next Read of a tick.
+	hold := func() *readHold {
+		h := newReadHold(time.Now())
+		t.Cleanup(h.free)
+		log.hold.Store(h)
+		return h
+	}
+	held := func(h *readHold) {
+		select {
+		case <-h.held:
+		case <-time.After(wait):
+			t.Fatal("no tick of the key engine")
+		}
+	}
+
+	use, err := rekey(spi-1, 2)
+	require.NoError(t, err, "the Rekey call of lanes 0 and 1")
+	use()
+	refuse.Store(true)
+	use, err = rekey(spi, 3)
+	require.Equal(t, rpc.Unavailable, rpc.CodeOf(err), "the Rekey call of the refused TX change: %v", err)
+	answered := time.Now()
+	require.Eventually(t, func() bool {
+		return slices.ContainsFunc(log.with(txInsertOf(spi+0x10)), func(w loggedWrite) bool { return w.start.After(answered) })
+	}, wait, 10*time.Millisecond, "no Write of the TX change from a tick")
+	for _, old := range []uint32{spi - 1, spi - 1 + 0x10} {
+		assert.NotNil(t, log.keysEntry(t, txDir, old), "the TX entry of SPI %#x while the data plane refuses the change", old)
+	}
+	recv("the packet of the relay with the old SAs while the data plane refuses the TX change")
+
+	h := hold()
+	held(h)
+	refuse.Store(false)
+	// The next Read comes after the Write of the tick that h held.
+	next := hold()
+	h.free()
+	held(next)
+	for _, s := range []uint32{spi, spi + 0x10} {
+		assert.NotNil(t, log.keysEntry(t, txDir, s), "the TX entry of SPI %#x after the first tick after the refusal", s)
+		assert.Nil(t, log.keysEntry(t, txDir, s-1), "the TX entry of SPI %#x after the first tick after the refusal", s-1)
+	}
+	log.hold.Store(nil)
+	next.free()
+	use()
+	recv("the packet of the relay after the repair")
+
+	use, err = rekey(spi+1, 4)
+	require.NoError(t, err, "the Rekey call after the repair")
+	use()
+	recv("the packet of the relay after the next Rekey call")
+}
+
+// txInsertOf matches an update that inserts the TX entry of spi.
+func txInsertOf(spi uint32) func(*p4.Update) bool {
+	return func(u *p4.Update) bool {
+		se := &dpv1.PspSaEntry{}
+		return isKeysIn(p4.Update_INSERT, dpv1.PspSaDirection_PSP_SA_DIRECTION_TX)(u) &&
+			u.GetEntity().GetExternEntry().GetEntry().UnmarshalTo(se) == nil && se.GetSpi() == spi
+	}
 }

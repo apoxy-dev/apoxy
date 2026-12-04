@@ -763,31 +763,44 @@ func (r *Router) answerStats(ask uint64) {
 	run.reply <- run.out
 }
 
-// tick runs the rekeys and the expiry of the key engine, and gives each V the receive counts of
-// its connections. The keys entries of each port go in the pending batch, and the rekey and the
-// expiry go down after their write. A keys delete in the pending batch is not made again.
+// tick runs the tick of the key engine. It sends each rekey notice to the process of the port: to
+// the connection process through its VPC process, or to the member process. It sends the expiry
+// notice of a TX SA only to the member process of a trunk port. It adds the changes to the keys
+// entries to the pending batch, which the root writes at the end of this turn, and gives the
+// receive counts to the VPC processes.
 func (r *Router) tick(now time.Time) {
-	ticks, rx := r.keys.tick(bg, now, keyDeletes(r.pending))
-	for _, kt := range ticks {
-		// The peer gets a rekey only after its Write, so a rekey does not wait for the mark.
-		r.addTables(kt.b, kt.rekey != nil, func(err error) {
+	if lt, ok := r.cfg.Target.(LoadTarget); ok {
+		lt.SampleLoad(now)
+	}
+	// Write the pending batch first when it has changes to the keys entries. Else the Read of the
+	// tick does not show them, the tick makes the same changes again, and their second Write fails.
+	if slices.ContainsFunc(r.pending, func(ev tablesEvent) bool {
+		return slices.ContainsFunc(ev.b, func(u *p4.Update) bool { return u.GetEntity().GetExternEntry().GetExternId() == dp.ExternKeys })
+	}) {
+		r.writeTables()
+	}
+	kt := r.keys.tick(bg, time.Now)
+	for _, n := range kt.expired {
+		if m := r.trunks[n.port]; m != nil {
+			m.box.Send(toTxExpired{session: n.session})
+		}
+	}
+	for _, n := range kt.rekeys {
+		msg := toRekeyed{port: n.port, session: n.session, req: n.req}
+		if c := r.conns[n.port]; c != nil && !c.ended {
+			c.v.box.Send(msg)
+		} else if m := r.trunks[n.port]; m != nil {
+			m.box.Send(msg)
+		}
+	}
+	for _, b := range kt.events {
+		r.addTables(b, true, func(err error) {
 			if err != nil {
-				slog.Warn("Failed to write keys entries", "port", kt.port, "error", err)
-				return
-			}
-			if kt.rekey != nil {
-				if c := r.conns[kt.port]; c != nil && !c.ended {
-					c.v.box.Send(toRekeyed{port: kt.port, session: kt.session, req: *kt.rekey})
-				} else if m := r.trunks[kt.port]; m != nil {
-					m.box.Send(toRekeyed{port: kt.port, session: kt.session, req: *kt.rekey})
-				}
-			}
-			if m := r.trunks[kt.port]; m != nil && kt.expired {
-				m.box.Send(toTxExpired{session: kt.session})
+				slog.Warn("Failed to write keys entries", "error", err)
 			}
 		})
 	}
-	for port, v := range rx {
+	for port, v := range kt.rx {
 		if c := r.conns[port]; c != nil && !c.ended && int64(v.packets) != c.rx {
 			c.rx = int64(v.packets)
 			proc.Store(c.v.down, rxKey(port), v)
@@ -908,6 +921,7 @@ func (r *Router) runKeys(v *vChild, m vKeys) {
 	r.addTables(b, m.chain, func(err error) {
 		switch {
 		case err == nil:
+			r.keys.tell(m.port, done.offer.SAs)
 		case m.op == opRevoke || m.op == opClose:
 			slog.Warn("Failed to delete the keys entries of a connection", "port", m.port, "error", err)
 		case done.err == nil:

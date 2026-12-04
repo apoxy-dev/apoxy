@@ -376,7 +376,8 @@ type agent struct {
 	seq    uint32
 	rxSPI  uint32 // The agent SA, which the relay sends with.
 	rxKey  []byte
-	txSPI  uint32 // The relay SA, which the agent sends with.
+	lanes  map[uint32][]byte // The key of each agent SA of the other lanes, by SPI.
+	txSPI  uint32            // The relay SA, which the agent sends with.
 	txKey  []byte
 }
 
@@ -890,9 +891,13 @@ func (a *agent) recvPSP(sock *net.UDPConn, d time.Duration) []byte {
 		}
 		h, err := psp.ParseHeader(buf[:n])
 		require.NoError(a.t, err)
-		require.Equal(a.t, a.rxSPI, h.SPI)
+		key := a.rxKey
+		if h.SPI != a.rxSPI {
+			key = a.lanes[h.SPI]
+		}
+		require.NotNil(a.t, key, "the agent has no SA %#x", h.SPI)
 		require.EqualValues(a.t, netID, h.VNI)
-		aead, err := psp.NewAEAD(a.rxKey)
+		aead, err := psp.NewAEAD(key)
 		require.NoError(a.t, err)
 		inner, err := psp.OpenInPlace(aead, buf[:n])
 		require.NoError(a.t, err)

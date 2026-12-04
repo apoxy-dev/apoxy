@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apoxy-dev/softpsp/psp"
 	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -486,6 +487,36 @@ func TestPSPMode(t *testing.T) {
 	p = packet(addr(t, resB), addr(t, resA), 300)
 	b.sendFrame(p)
 	assert.Equal(t, p, a.recvPSP(sock, wait))
+}
+
+// TestPSPSeqRekey checks the rekey by packet count. One agent packet with the rekey sequence
+// number must give the agent a new relay SA before the rekey by time, and the agent packets with
+// the new SA must pass the relay.
+func TestPSPSeqRekey(t *testing.T) {
+	e := newEnv(t)
+	a := e.dial(t, "agent-a")
+	a.open(dpv1.Mode_MODE_PSP)
+	resA := a.attach()
+	b := e.dial(t, "agent-b")
+	b.open(dpv1.Mode_MODE_QUIC)
+	resB := b.attach()
+	sock := pspSocket(t)
+	a.toPSP(e, sock, 1)
+	a.keepPath(e, sock)
+	old, before := a.txSPI, len(a.all(isRekey))
+
+	limit := psp.PacketLimit(int(vpcv1alpha1.DefaultMTU))
+	a.seq = limit - limit/4 - 1
+	p := packet(addr(t, resA), addr(t, resB), 100)
+	a.sendPSP(e, sock, p)
+	require.Equal(t, p, b.recvFrame(wait), "the packet with the sequence number of the rekey")
+	sas := a.waitMsg(before+1, isRekey).GetRekey().GetRekey().GetSas()
+	require.Len(t, sas, 1)
+	assert.NotEqual(t, old, sas[0].GetSpi(), "the SPI of the rekey")
+	a.txSPI, a.txKey, a.seq = sas[0].GetSpi(), sas[0].GetKey(), 0
+	p = packet(addr(t, resA), addr(t, resB), 100)
+	a.sendPSP(e, sock, p)
+	assert.Equal(t, p, b.recvFrame(wait), "the packet of the agent with the new relay SA")
 }
 
 // TestPathLoss checks that a connection with no BFD packets on its PSP path changes back to QUIC

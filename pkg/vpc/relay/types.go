@@ -105,10 +105,10 @@ type Config struct {
 	// Busy gives the busy time of each thread of the data plane for the busy metric, as
 	// dp.Device.Busy. nil: no busy metric.
 	Busy func() []dp.ThreadBusy
-	// TableWriteInterval is the shortest time between two table writes, except for a change that a
-	// call or Welcome waits for, and a rekey: it writes the batch at once. The root writes the other
-	// table changes of this time in one batch. nil means DefaultTableWriteInterval; 0 writes each
-	// change at once.
+	// TableWriteInterval is the shortest time between two writes of table changes. Some changes do
+	// not wait for it: a change that an agent call, a Welcome or a probe reply waits for, and the
+	// changes to the keys entries that a tick of the key engine makes, once a second. nil means
+	// DefaultTableWriteInterval. 0 writes each change at once.
 	TableWriteInterval *time.Duration
 	// MasterKeyLifetime is the age at which the relay changes the master key of its receive SAs.
 	// Zero means 1 h. It must be longer than the SA lifetime, 10 min.
