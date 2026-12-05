@@ -854,11 +854,12 @@ or later. It closes a mesh session below that with the `MeshCloseCode`
   stream framing, a new first exchange or a new datagram header.
 - Relays deploy before an agent release. A rollback of one side is safe only
   within the revisions that both sides accept: the agent sees the lower
-  revision in the next `Welcome` and stops the newer behavior. A change that
-  moves the minimum (as revision 25 does: the agent refuses a relay below 25,
-  and a relay refuses a mesh peer below 25) needs agents, VTEP agents and
-  relays at the new revision together. A rollback of one side then goes with
-  the rollback of the others.
+  revision in the next `Welcome` and stops the newer behavior.
+- Agents on customer hosts stay on a CLI release for months, and they cannot
+  deploy with the relays. A relay keeps accepting each revision that a
+  released CLI still in use sends. Its minimum moves only after a CLI release
+  and a check of `apoxy_vpc_relay_session_versions_total` in prod (see the
+  steps for a removal).
 - When the minimum passes revision N, the code for the revisions below N goes
   away in one change, and the fields that only those revisions used are
   deleted.
@@ -874,12 +875,30 @@ The steps for one change:
 
 The steps for a removal:
 
-1. Delete the fields, enum values, messages or methods, with no `reserved`.
-2. Add 1 to `Revision`, set `MinRevision` to the new revision, and add the
-   line to the table.
-3. Remove the code that used the deleted items, on each side.
-4. Update the descriptor lock (see "Descriptor lock").
-5. Deploy the relays, the agents and the VTEP agents together.
+1. Add 1 to `Revision` and add the line to the table. A side at the new
+   revision uses the items only with an older side, and needs them from no
+   side at the new revision. It still sends the items of a first message
+   (`Hello`, `PeerHello`, `MeshOpenRequest`), because it does not know the
+   revision of the other side yet. `MinRevision` does not change.
+2. Deploy the relays, then the VTEP agents, and then release the CLI.
+3. Deploy all relays again: each agent then opens a new session. 7 days or
+   more after the last old pod stops, query Prometheus for each revision below
+   that of step 1, over the time from that stop to now:
+   `max_over_time(apoxy_vpc_relay_session_versions_total{namespace="prod", revision="<revision>"}[<time>])`.
+   A relay pod has this series only after it accepted a session at that
+   revision, and the query also finds the series of a pod that stopped. A
+   session that a pod accepts after its last scrape is not in the series when
+   the pod stops, but the agent then connects to another pod, which counts it.
+   When a query gives a result, or Prometheus has no data for a part of that
+   time, wait, and do this step again. A host that is offline in all that
+   time must update its CLI and enroll again, because an agent certificate
+   is good for 24 hours. A relay sends `UPGRADE` to an old CLI with a good
+   certificate.
+4. Delete the items, with no `reserved`. Add 1 to `Revision`, set
+   `MinRevision` to the revision of step 1, and add the line to the table.
+   Remove the code that used the items on each side, and update the
+   descriptor lock (see "Descriptor lock").
+5. Deploy the relays, then the VTEP agents, and then release the CLI.
 
 ### Descriptor lock
 
