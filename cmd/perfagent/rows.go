@@ -84,8 +84,12 @@ func runRow(ctx context.Context, perfrig, binDir, runDir, hostClass string, node
 	}
 	defer logf.Close()
 
+	bin, args := perfrig, rowArgs(r, hostClass, nodes)
+	if r.Bin != "" {
+		bin, args = filepath.Join(binDir, r.Bin), r.Args
+	}
 	start := time.Now()
-	cmd := exec.CommandContext(ctx, perfrig, rowArgs(r, hostClass, nodes)...)
+	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = runDir
 	// The rows find the fetched tools first. In Env, the last PATH wins.
 	cmd.Env = append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))

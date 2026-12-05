@@ -144,10 +144,10 @@ func (m *ApoxyCli) PerfVpc(
 	return m.perfRun(ctx, src, perfsuite.VPC, where, o, e)
 }
 
-// PerfCleanup terminates the instances of a PerfNetns or PerfVpc run on EC2
-// and deletes its placement group, its network interfaces and its inputs in S3. Run it after the run
-// step in all cases: a cancel stops the run before its own cleanup. With
-// nothing left, it does nothing.
+// PerfCleanup terminates the instances of a PerfNetns, PerfVpc or TestVpcPrivilegedAws run on
+// EC2 and deletes its placement group, its network interfaces and its inputs in S3. Run it after
+// the run step in all cases: a cancel stops the run before its own cleanup. With nothing left, it
+// does nothing.
 func (m *ApoxyCli) PerfCleanup(
 	ctx context.Context,
 	// The run tag of the run.
@@ -263,18 +263,25 @@ func (m *ApoxyCli) perfBins(src *dagger.Directory, goarch string, cmds []string)
 		WithEnvVariable("GOOS", "linux").
 		WithEnvVariable("GOARCH", goarch).
 		WithExec([]string{"mkdir", "-p", "/out"})
-	platform := dagger.Platform("linux/" + goarch)
-	cgo := m.withBoringSSL(perfGoOn(src, platform), platform)
 	for _, c := range cmds {
 		if c != "vpcbench" {
 			ctr = ctr.WithExec([]string{"go", "build", "-o", "/out/" + c, "./cmd/" + c})
 			continue
 		}
-		bin := cgo.WithExec([]string{"go", "build", "-tags", "netgo,osusergo",
-			"-ldflags", "-linkmode=external -extldflags=-static", "-o", "/out/" + c, "./cmd/" + c}).File("/out/" + c)
+		bin := m.perfCgo(src, goarch, "build", "-o", "/out/"+c, "./cmd/"+c).File("/out/" + c)
 		ctr = ctr.WithFile("/out/"+c, bin)
 	}
 	return ctr.Directory("/out")
+}
+
+// perfCgo runs "go CMD ARGS" with the flags of a static linux binary with cgo and BoringSSL, in a
+// Go container of goarch. The binaries write to /out.
+func (m *ApoxyCli) perfCgo(src *dagger.Directory, goarch, cmd string, args ...string) *dagger.Container {
+	platform := dagger.Platform("linux/" + goarch)
+	argv := append([]string{"go", cmd, "-tags", "netgo,osusergo", "-ldflags", "-linkmode=external -extldflags=-static"}, args...)
+	return m.withBoringSSL(perfGoOn(src, platform), platform).
+		WithExec([]string{"mkdir", "-p", "/out"}).
+		WithExec(argv)
 }
 
 // perfSummarize compares each result group with the baseline and adds
@@ -354,7 +361,8 @@ func (m *ApoxyCli) perfSummarize(ctx context.Context, src *dagger.Directory, s p
 		WithNewFile("floor-exit", strconv.Itoa(exit)+"\n"), nil
 }
 
-// PerfSummary returns summary.md of PerfNetns or PerfVpc results, for $GITHUB_STEP_SUMMARY.
+// PerfSummary returns summary.md of PerfNetns, PerfVpc or TestVpcPrivilegedAws results, for
+// $GITHUB_STEP_SUMMARY.
 func (m *ApoxyCli) PerfSummary(results *dagger.Directory) *dagger.File {
 	return results.File("summary.md")
 }
@@ -427,13 +435,18 @@ func (m *ApoxyCli) PerfNotify(
 		compareFloor, _ = results.File("compare-floor.txt").Contents(ctx)
 	}
 	text := perfsuite.SlackText(s, exit, rep, floor, compareFloor, "apoxy@"+sha[:min(len(sha), 7)], runUrl)
+	return text, postSlack(ctx, webhook, text)
+}
+
+// postSlack posts the text to the Slack webhook, with 3 tries.
+func postSlack(ctx context.Context, webhook *dagger.Secret, text string) error {
 	url, err := webhook.Plaintext(ctx)
 	if err != nil {
-		return "", err
+		return err
 	}
 	body, err := json.Marshal(map[string]string{"text": text})
 	if err != nil {
-		return "", err
+		return err
 	}
 	client := &http.Client{Timeout: 30 * time.Second}
 	for i := range 3 {
@@ -449,11 +462,11 @@ func (m *ApoxyCli) PerfNotify(
 		}
 		resp.Body.Close()
 		if resp.StatusCode == http.StatusOK {
-			return text, nil
+			return nil
 		}
 		err = fmt.Errorf("the Slack webhook returned HTTP %d", resp.StatusCode)
 	}
-	return "", err
+	return err
 }
 
 // PerfAwsTest runs the tests of the aws module against a local AWS fake.

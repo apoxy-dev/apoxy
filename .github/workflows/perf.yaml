@@ -29,12 +29,16 @@ on:
         description: "Write pprof profiles of the VPC rows (slower; do not compare to the baseline)"
         type: boolean
         default: false
+      vpc_privileged_tests:
+        description: "Run the VPC tests that need root (go test -race) on their own EC2 instance"
+        type: boolean
+        default: true
 permissions:
   contents: read
 concurrency:
   group: perf
   cancel-in-progress: false
-# Each job runs its rows on a new EC2 instance (c7a.8xlarge) that it launches
+# Each job runs on a new EC2 instance (c7a.8xlarge) of its own that it launches
 # and terminates. The runner only builds the binaries and waits for the
 # results. The perf environment gives the jobs on main an AWS role with OIDC.
 # cmd/perfrig/baseline.json has the numbers of the instance type. The jobs
@@ -165,3 +169,67 @@ jobs:
         run: >-
           dagger call perf-notify --results=perf-vpc --suite=vpc --webhook=env:SLACK_PERF_WEBHOOK_URL
           --run-url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --sha="$GITHUB_SHA"
+
+  # The VPC tests that need root (ci/vpc.go): network namespaces, veth and TUN
+  # devices, netem, AF_XDP sockets and bpffs. They run with -race as root on
+  # the kernel of their own instance, so the perf numbers of the other jobs do
+  # not change. A failed or skipped test fails the job.
+  vpc-privileged-tests:
+    if: vars.PERF_AWS_ROLE_ARN != '' && (github.event_name == 'schedule' || inputs.vpc_privileged_tests)
+    runs-on: blacksmith-4vcpu-ubuntu-2204
+    environment: perf
+    permissions:
+      contents: read
+      id-token: write
+    timeout-minutes: 60
+    env:
+      RUN_TAG: ${{ github.run_id }}-${{ github.run_attempt }}-vpc-tests
+      PERF_BUCKET: ${{ vars.PERF_BUCKET }}
+      PERF_AWS_REGION: ${{ vars.PERF_AWS_REGION }}
+      SLACK_PERF_WEBHOOK_URL: ${{ secrets.SLACK_PERF_WEBHOOK_URL }}
+      SHUTUP: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-dagger
+      - name: Get AWS credentials
+        # v6.3.0
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd
+        with:
+          role-to-assume: ${{ vars.PERF_AWS_ROLE_ARN }}
+          aws-region: ${{ vars.PERF_AWS_REGION }}
+      - name: Run the tests
+        timeout-minutes: 55
+        run: >-
+          dagger call -v test-vpc-privileged-aws --src=.
+          --run-tag="$RUN_TAG" --bucket="$PERF_BUCKET" --region="$PERF_AWS_REGION"
+          --aws-access-key-id=env:AWS_ACCESS_KEY_ID --aws-secret-access-key=env:AWS_SECRET_ACCESS_KEY
+          --aws-session-token=env:AWS_SESSION_TOKEN
+          export --path=vpc-privileged
+      - name: Clean up the test instance
+        # A cancel stops the run step before its own cleanup. Only always() steps run after a cancel.
+        if: always()
+        run: >-
+          dagger call perf-cleanup --run-tag="$RUN_TAG" --bucket="$PERF_BUCKET" --region="$PERF_AWS_REGION"
+          --aws-access-key-id=env:AWS_ACCESS_KEY_ID --aws-secret-access-key=env:AWS_SECRET_ACCESS_KEY
+          --aws-session-token=env:AWS_SESSION_TOKEN
+      - name: Write the job summary
+        if: always() && hashFiles('vpc-privileged/summary.md') != ''
+        run: dagger call perf-summary --results=vpc-privileged export --path="$GITHUB_STEP_SUMMARY"
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vpc-privileged-results
+          path: vpc-privileged/
+          if-no-files-found: warn
+      - name: Check the tests
+        run: dagger call test-vpc-privileged-check --results=vpc-privileged
+      - name: Send a Slack alert
+        # The step does not run when the secret is not set. With no results, the message says so.
+        if: failure() && github.event_name == 'schedule' && env.SLACK_PERF_WEBHOOK_URL != ''
+        continue-on-error: true
+        run: |
+          results=()
+          if [ -d vpc-privileged ]; then results=(--results=vpc-privileged); fi
+          dagger call test-vpc-privileged-notify "${results[@]}" --webhook=env:SLACK_PERF_WEBHOOK_URL \
+            --run-url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --sha="$GITHUB_SHA"

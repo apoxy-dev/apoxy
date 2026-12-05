@@ -3,7 +3,8 @@
   "deadline": "2026-10-02T10:02:00Z",
   "bins": [
     {"name": "perfrig", "url": "https://apoxy-perf-bench.s3.us-west-2.amazonaws.com/runs/18200000000-1/bin/perfrig?X-Amz-Signature=x", "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
-    {"name": "vpcbench", "url": "https://apoxy-perf-bench.s3.us-west-2.amazonaws.com/runs/18200000000-1/bin/vpcbench?X-Amz-Signature=x", "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+    {"name": "vpcbench", "url": "https://apoxy-perf-bench.s3.us-west-2.amazonaws.com/runs/18200000000-1/bin/vpcbench?X-Amz-Signature=x", "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
+    {"name": "agent.test", "url": "https://apoxy-perf-bench.s3.us-west-2.amazonaws.com/runs/18200000000-1/bin/agent.test?X-Amz-Signature=x", "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
   ],
   "files": [
     {"name": "baseline.json", "url": "https://apoxy-perf-bench.s3.us-west-2.amazonaws.com/runs/18200000000-1/bin/baseline.json?X-Amz-Signature=x", "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
@@ -20,7 +21,8 @@
   "rows": [
     {"id": "netstack-psp-relay", "group": "floor", "args": ["-workload=exec", "-name=vpc-netstack-psp-relay", "-ready=tcp:4433", "-baseline=baseline.json"]},
     {"id": "netstack-psp-direct", "group": "info", "args": ["-workload=exec", "-name=vpc-netstack-psp-direct", "-ready=tcp:4433"]},
-    {"id": "netstack-psp-direct-2node", "group": "info", "cmd": "node", "args": ["-role=client", "-name=vpc-netstack-psp-direct-2node"]}
+    {"id": "netstack-psp-direct-2node", "group": "info", "cmd": "node", "args": ["-role=client", "-name=vpc-netstack-psp-direct-2node"]},
+    {"id": "agent", "group": "test", "bin": "agent.test", "args": ["-test.v", "-test.count=1"]}
   ],
   "upload": {
     "results": "https://apoxy-perf-bench.s3.us-west-2.amazonaws.com/runs/18200000000-1/vpc/results.tgz?X-Amz-Signature=x",

@@ -42,11 +42,12 @@ type File struct {
 	SHA256 string `json:"sha256"`
 }
 
-// Row is one "perfrig run" or "perfrig node".
+// Row is one "perfrig run" or "perfrig node", or a run of the binary Bin of the bins.
 type Row struct {
 	ID    string   `json:"id"`
 	Group string   `json:"group"`
 	Cmd   string   `json:"cmd,omitempty"`
+	Bin   string   `json:"bin,omitempty"`
 	Args  []string `json:"args"`
 }
 

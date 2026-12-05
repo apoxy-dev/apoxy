@@ -44,6 +44,12 @@ func TestSpecValidate(t *testing.T) {
 		{name: "bad run id", edit: func(s *Spec) { s.RunID = "../x" }, wantErr: "bad run_id"},
 		{name: "no deadline", edit: func(s *Spec) { s.Deadline = time.Time{} }, wantErr: "no deadline"},
 		{name: "no perfrig", edit: func(s *Spec) { s.Bins = s.Bins[1:] }, wantErr: "bins have no perfrig"},
+		{name: "no perfrig with only bins to run", edit: func(s *Spec) {
+			s.Bins = s.Bins[1:]
+			s.Rows = []Row{{ID: "agent", Group: "test", Bin: "vpcbench", Args: []string{"-test.v"}}}
+		}},
+		{name: "bin not in the bins", edit: func(s *Spec) { s.Rows[0].Bin = "agent.test" }, wantErr: `bins have no "agent.test"`},
+		{name: "cmd and bin", edit: func(s *Spec) { s.Rows[1].Bin = "vpcbench" }, wantErr: "has a cmd and a bin"},
 		{name: "bin name with a slash", edit: func(s *Spec) { s.Bins[1].Name = "a/b" }, wantErr: `bad bins name "a/b"`},
 		{name: "bad sha256", edit: func(s *Spec) { s.Files[0].SHA256 = "ABC" }, wantErr: "bad sha256 of files"},
 		{name: "HTTP URL", edit: func(s *Spec) { s.Bins[0].URL = "http://b.example/perfrig" }, wantErr: "is not HTTPS"},

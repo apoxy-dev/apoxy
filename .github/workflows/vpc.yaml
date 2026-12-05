@@ -4,16 +4,13 @@ on:
     branches:
       - main
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
-  # The privileged job runs each night on main.
-  schedule:
-    - cron: "17 9 * * *"
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
 jobs:
   # Finds if a push or a pull request changes a package that the VPC tests
-  # build. A new label on a pull request does not start it.
+  # build.
   changes:
-    if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.action != 'labeled')
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: blacksmith-2vcpu-ubuntu-2204
     outputs:
       vpc: ${{ steps.check.outputs.vpc }}
@@ -30,7 +27,8 @@ jobs:
           HEAD: ${{ github.sha }}
         run: .github/scripts/vpc-changed.sh "$BASE" "$HEAD"
 
-  # The VPC tests that need no root, with the race detector and BoringSSL.
+  # The VPC tests that need no root, with the race detector and BoringSSL. The
+  # VPC tests that need root run each night on EC2 in perf.yaml.
   test-vpc:
     needs: changes
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.vpc == 'true') }}
@@ -43,20 +41,3 @@ jobs:
           SHUTUP: 1
         timeout-minutes: 30
         run: dagger call -v test-vpc --src=.
-
-  # The VPC tests that make network namespaces, veth and TUN devices and AF_XDP
-  # sockets. They run with the root capability set on the kernel of the runner.
-  # They cost the most, so they run each night on main, when started by hand
-  # (gh workflow run vpc.yaml --ref <branch>), or once on a pull request each
-  # time someone adds the label vpc-privileged.
-  test-vpc-privileged:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'vpc-privileged')
-    runs-on: blacksmith-16vcpu-ubuntu-2204
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup-dagger
-      - name: Run the privileged VPC tests via Dagger
-        env:
-          SHUTUP: 1
-        timeout-minutes: 30
-        run: dagger call -v test-vpc-privileged --src=.

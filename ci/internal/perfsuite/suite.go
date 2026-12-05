@@ -18,7 +18,9 @@ type Row struct {
 	ID    string `json:"id"`
 	Group string `json:"group"`
 	// Cmd is the perfrig command: run (the default) or node.
-	Cmd  string   `json:"cmd,omitempty"`
+	Cmd string `json:"cmd,omitempty"`
+	// Bin is a binary of the bins that runs in place of perfrig, with Args only.
+	Bin  string   `json:"bin,omitempty"`
 	Args []string `json:"args"`
 	// hosts is the number of hosts of a node row: 2 with no relay, 3 with one
 	// and 4 with two. It is 0 for a row of the netns rig.

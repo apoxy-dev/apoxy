@@ -25,7 +25,7 @@ type Spec struct {
 	// Deadline is when the agent stops the rows. The uploads come after it.
 	Deadline time.Time `json:"deadline"`
 	// Bins go to the bin directory, which is first in the PATH of the rows.
-	// They must include perfrig.
+	// They must include perfrig when an entry with no Bin runs it.
 	Bins []File `json:"bins"`
 	// Files go to the run directory, for example baseline.json.
 	Files []File `json:"files,omitempty"`
@@ -62,7 +62,10 @@ type Row struct {
 	// Group is the results subdirectory, for example floor or info.
 	Group string `json:"group"`
 	// Cmd is the perfrig command: run (the default) or node.
-	Cmd  string   `json:"cmd,omitempty"`
+	Cmd string `json:"cmd,omitempty"`
+	// Bin is a binary of Bins, for example a Go test binary, that runs in place of perfrig.
+	// It gets only Args.
+	Bin  string   `json:"bin,omitempty"`
 	Args []string `json:"args"`
 }
 
@@ -102,7 +105,7 @@ func (s Spec) validate(upload bool) error {
 		}
 		return seen
 	}
-	check(files("bins", s.Bins)["perfrig"], "bins have no perfrig")
+	bins := files("bins", s.Bins)
 	files("files", s.Files)
 	for k := range s.Sysctls {
 		check(sysctlPattern.MatchString(k), "bad sysctl key %q", k)
@@ -120,13 +123,21 @@ func (s Spec) validate(upload bool) error {
 	}
 	check(len(s.Rows) > 0, "no rows")
 	ids := map[string]bool{}
+	perfrig := false
 	for _, r := range s.Rows {
 		check(namePattern.MatchString(r.ID), "bad row id %q", r.ID)
 		check(!ids[r.ID], "two rows with the id %q", r.ID)
 		check(namePattern.MatchString(r.Group), "bad group %q of row %q", r.Group, r.ID)
 		check(r.Cmd == "" || r.Cmd == "run" || r.Cmd == "node", "bad cmd %q of row %q", r.Cmd, r.ID)
+		if r.Bin == "" {
+			perfrig = true
+		} else {
+			check(r.Cmd == "", "%q has a cmd and a bin", r.ID)
+			check(bins[r.Bin], "bins have no %q for %q", r.Bin, r.ID)
+		}
 		ids[r.ID] = true
 	}
+	check(!perfrig || bins["perfrig"], "bins have no perfrig")
 	if upload {
 		check(httpsURL(s.Upload.Results), "the results upload URL is not HTTPS")
 		check(httpsURL(s.Upload.Log), "the log upload URL is not HTTPS")

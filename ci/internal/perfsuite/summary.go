@@ -29,10 +29,11 @@ type Report struct {
 
 // RowResult is the outcome of one row in agent.json.
 type RowResult struct {
-	ID       string `json:"id"`
-	Group    string `json:"group"`
-	ExitCode int    `json:"exit_code"`
-	Error    string `json:"error"`
+	ID       string  `json:"id"`
+	Group    string  `json:"group"`
+	ExitCode int     `json:"exit_code"`
+	Seconds  float64 `json:"seconds"`
+	Error    string  `json:"error"`
 }
 
 // ParseReport reads agent.json.

@@ -128,4 +128,15 @@ func TestRunRows(t *testing.T) {
 	log, err := os.ReadFile(filepath.Join(runDir, "logs", "pass.log"))
 	require.NoError(t, err)
 	assert.Contains(t, string(log), "-out-dir=work/pass")
+
+	// A binary of the bins gets only its args, not the perfrig flags.
+	binDir := t.TempDir()
+	require.NoError(t, os.Symlink(os.Args[0], filepath.Join(binDir, "tool.test")))
+	got = runRows(context.Background(), filepath.Join(binDir, "perfrig"), binDir, runDir, "c7a.8xlarge", nil,
+		[]Row{{ID: "tool", Group: "test", Bin: "tool.test", Args: []string{"first", "-fake=fail"}}})
+	require.Len(t, got, 1)
+	assert.Equal(t, 1, got[0].ExitCode)
+	log, err = os.ReadFile(filepath.Join(runDir, "logs", "tool.log"))
+	require.NoError(t, err)
+	assert.Equal(t, "first -fake=fail\n", string(log))
 }
