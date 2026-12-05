@@ -130,6 +130,7 @@ type Binding struct {
 	ptb    limiter      // Limits the packet too big errors.
 	table  *engine.RxTable
 	rxq    *engine.RxQueue
+	opens  openLimit // The opens of admit for packets from another address than their peer.
 	recv   *keys.Receiver
 	send   *keys.Sender
 	seed   maphash.Seed
@@ -680,11 +681,18 @@ type Stats struct {
 	TxDrops      uint64 // Inner packets that a size check, a seal or a write dropped.
 	TxLimitDrops uint64 // Inner packets that the limiter of a tripped breaker dropped.
 	TxTooBig     uint64 // Packet too big errors given to the driver. TxDrops has their packets.
+	// The PSP packets that Admit or the open dropped, by reason. RxDrops has them.
+	RxMalformed  uint64 // A bad PSP header or length.
+	RxUnknownSPI uint64 // No receive SA with the SPI and the PSP version of the packet.
+	RxOpenLimit  uint64 // Not from the peer of the SA, with no open or no room in the read path.
+	RxAuth       uint64 // The packet did not authenticate.
 }
 
 type counters struct {
 	rxPackets, rxDrops, rxNoDriver, rxOther     atomic.Uint64
 	rxDenied                                    atomic.Uint64 // Not in rxDrops: Stats adds it.
+	rxMalformed, rxUnknownSPI, rxOpenLimit      atomic.Uint64 // In rxDrops too.
+	rxAuth                                      atomic.Uint64 // In rxDrops too.
 	txPackets, txNoRoute, txDrops, txLimitDrops atomic.Uint64
 	txFrames                                    atomic.Uint64 // Data frames sent.
 	txTooBig                                    atomic.Uint64
@@ -707,6 +715,10 @@ func (b *Binding) Stats() Stats {
 		TxDrops:      c.txDrops.Load(),
 		TxLimitDrops: c.txLimitDrops.Load(),
 		TxTooBig:     c.txTooBig.Load(),
+		RxMalformed:  c.rxMalformed.Load(),
+		RxUnknownSPI: c.rxUnknownSPI.Load(),
+		RxOpenLimit:  c.rxOpenLimit.Load(),
+		RxAuth:       c.rxAuth.Load(),
 	}
 }
 
@@ -795,13 +807,19 @@ func (b *Binding) ReportQUIC(now time.Time, lost uint64) {
 func (b *Binding) QUICLimit() int64 { return b.quic.limit() }
 
 // receive gives a PSP packet from the address from to the socket of reader r to the driver, on
-// the read loop of that socket, and counts the other packets.
+// the read loop of that socket, after admit (admit.go), and counts the other packets.
 func (b *Binding) receive(r *rxReader, pkt []byte, from netip.AddrPort) {
 	if len(pkt) == 0 || (pkt[0] != pspwire.NextHdrV4 && pkt[0] != pspwire.NextHdrV6) {
 		b.stats.rxOther.Add(1)
 		return
 	}
-	b.read(r, pkt, from)
+	took, err := b.admit(pkt, from)
+	if err != nil {
+		b.rejectRead(r, err)
+		return
+	}
+	// A packet that took an open does not wait for a free set or rxMu, so the QUIC reads continue.
+	b.read(r, pkt, from, !took)
 }
 
 // addrPortOf returns the address of a UDP source, or the zero address.
@@ -822,9 +840,9 @@ func pipeOf(d *driver) *rxPipe {
 	return d.pipe
 }
 
-// read gives a packet of reader r from the outer address from to the driver on the read loop of
-// r: a copy into the receive pipe, or an open. It waits for a free set, or for rxMu with no pipe.
-func (b *Binding) read(r *rxReader, pkt []byte, from netip.AddrPort) {
+// read gives a packet of reader r from the outer address from to the driver on the read loop of r:
+// a copy into the receive pipe, or an open. It waits for rxMu or a free set only if wait is true.
+func (b *Binding) read(r *rxReader, pkt []byte, from netip.AddrPort, wait bool) {
 	d := b.drv.Load()
 	r.retire(pipeOf(d))
 	if d == nil {
@@ -832,10 +850,15 @@ func (b *Binding) read(r *rxReader, pkt []byte, from netip.AddrPort) {
 		return
 	}
 	if d.pipe != nil {
-		d.pipe.add(r, pkt, from)
+		d.pipe.add(r, pkt, from, wait)
 		return
 	}
-	b.rxMu.Lock()
+	if wait {
+		b.rxMu.Lock()
+	} else if !b.rxMu.TryLock() {
+		b.rejectRead(r, errOpenLimit)
+		return
+	}
 	defer b.rxMu.Unlock()
 	if d.closed() {
 		// Close ended the read batch of d, so a packet after that has no batch.
@@ -846,17 +869,24 @@ func (b *Binding) read(r *rxReader, pkt []byte, from netip.AddrPort) {
 		b.stats.rxLanes[r.lane].Add(1)
 	}
 	b.open(d, r, pkt, from)
+	// A packet that took an open goes to the driver now, so that readEnd does not wait for rxMu.
+	if !wait && r.queued.Swap(false) {
+		d.batch.flush()
+	}
 }
 
 // readEnd gives the packets of one read of reader r to the driver.
 func (b *Binding) readEnd(r *rxReader) {
 	d := b.drv.Load()
 	r.retire(pipeOf(d))
+	// The flag ends here also when the driver closed after the read: its close flushed the batch.
+	queued := r.queued.Swap(false)
 	switch {
 	case d == nil:
 	case d.pipe != nil:
 		d.pipe.flush(r)
-	default:
+	case queued:
+		// A read that gave no packet to the batch does not wait for the read loop that holds rxMu.
 		b.rxMu.Lock()
 		d.batch.flush()
 		b.rxMu.Unlock()
@@ -873,6 +903,9 @@ func (b *Binding) open(d *driver, r *rxReader, pkt []byte, from netip.AddrPort) 
 		inner, err = peerconn.OpenData(pkt, b.vni, r.link.routed)
 	} else {
 		inner, o, err = b.rxq.Open(pkt)
+		if err != nil {
+			b.failedOpen(err)
+		}
 	}
 	if err != nil {
 		b.stats.rxDrops.Add(1)
@@ -892,6 +925,7 @@ func (b *Binding) open(d *driver, r *rxReader, pkt []byte, from netip.AddrPort) 
 		}
 		return
 	}
+	r.queued.Store(true)
 	b.deliver(d, inner)
 }
 

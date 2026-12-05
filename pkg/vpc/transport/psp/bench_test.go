@@ -231,11 +231,12 @@ func BenchmarkRoundTrip(b *testing.B) {
 			tx := &driver{b: x.b}
 			pkt := packet(x.v4, y.v4, 6, 1, 2, DefaultMTU)
 			phy := make([]byte, 2048)
+			from := peerUDP(y.b)
 			b.SetBytes(int64(len(pkt)))
 			b.ReportAllocs()
 			for b.Loop() {
 				n, _ := tx.VirtToPhy(pkt, phy)
-				y.b.demux.Handle(phy[addrLen:n], nil)
+				y.b.demux.Handle(phy[addrLen:n], from)
 			}
 			require.Equal(b, uint64(b.N), y.b.Stats().RxPackets)
 		})

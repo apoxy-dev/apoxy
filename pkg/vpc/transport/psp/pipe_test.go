@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"fmt"
 	"maps"
+	"net"
 	"net/netip"
 	"runtime"
 	"slices"
@@ -38,6 +39,66 @@ func useNetstack(t testing.TB, n *node, ep *channel.Endpoint, workers, opens int
 	require.True(t, n.b.drv.CompareAndSwap(nil, d))
 	t.Cleanup(func() { _ = d.Close() })
 	return d
+}
+
+// TestReadHeld holds the delivery of a driver with no pipe: the read loop of the peer waits with
+// rxMu held, and the read loop of packets from another address does not wait for rxMu.
+func TestReadHeld(t *testing.T) {
+	a, b := newPair(t)
+	offer(t, time.Now(), a, b)
+	held, hold := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(hold) })
+	defer release()
+	var holding atomic.Bool
+	b.b.drv.Store(fakeDriver(b.b, func([]byte, int) bool {
+		if holding.CompareAndSwap(true, false) {
+			close(held)
+			<-hold
+		}
+		return true
+	}))
+	defer b.b.drv.Store(nil)
+	const others = 64
+	pkts := make([][]byte, 2+others)
+	for i := range pkts {
+		pkts[i] = seal(a, flowPacket(1, uint32(i)))[addrLen:]
+	}
+	peer, other := peerUDP(b.b), &net.UDPAddr{IP: net.IPv4(198, 51, 100, 7), Port: 4000}
+
+	// A packet from another address takes an open and goes to the driver before the hold.
+	laneRead(b.b, 2, pkts[0], other)
+	holding.Store(true)
+	peerDone := make(chan struct{})
+	go func() {
+		defer close(peerDone)
+		laneRead(b.b, 1, pkts[1], peer)
+		laneEnd(b.b, 1)
+	}()
+	<-held
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		laneEnd(b.b, 2)
+		for _, pkt := range pkts[2:] {
+			laneRead(b.b, 2, pkt, other)
+			laneEnd(b.b, 2)
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the read loop of packets from another address waits for rxMu")
+	}
+	release()
+	<-peerDone
+	assert.Equal(t, Stats{RxPackets: 2, RxDrops: others, RxOpenLimit: others}, b.b.Stats())
+	assert.Equal(t, []uint64{0, 1, 1 + others}, b.b.RxLanePackets())
+
+	// A driver that goes away between a read and its end leaves no flag for the next driver.
+	b.b.lanes[3].queued.Store(true)
+	b.b.drv.Store(nil)
+	b.b.readEnd(&b.b.lanes[3])
+	assert.False(t, b.b.lanes[3].queued.Load())
 }
 
 // TestPipeRules checks the open workers of a pipe by CPU count, and the most sets of the
@@ -132,16 +193,17 @@ func TestPipe(t *testing.T) {
 			r, ep := newRecorder(t)
 			useNetstack(t, b, ep, 4, tc.opens)
 			var pkts [][]byte
-			drops := 0
+			drops, forged := 0, 0
 			for i := range flows * perFlow {
 				pkt := seal(a, flowPacket(uint16(1+i%flows), uint32(i/flows)))[addrLen:]
 				pkts = append(pkts, pkt)
 				switch i % 37 {
 				case 11:
-					forged := bytes.Clone(pkt)
-					forged[len(forged)-1] ^= 1
-					pkts = append(pkts, forged)
+					bad := bytes.Clone(pkt)
+					bad[len(bad)-1] ^= 1
+					pkts = append(pkts, bad)
 					drops++
+					forged++
 				case 23:
 					pkts = append(pkts, bytes.Clone(pkt))
 					drops++
@@ -153,13 +215,13 @@ func TestPipe(t *testing.T) {
 			}
 			before := b.b.Stats()
 			for i, pkt := range pkts {
-				b.b.demux.Handle(pkt, nil)
+				b.b.demux.Handle(pkt, peerUDP(b.b))
 				if (i+1)%tc.read == 0 {
 					b.b.demux.BatchEnd()
 				}
 			}
 			b.b.demux.BatchEnd()
-			want := Stats{RxPackets: flows * perFlow, RxDrops: uint64(drops)}
+			want := Stats{RxPackets: flows * perFlow, RxDrops: uint64(drops), RxAuth: uint64(forged)}
 			require.Eventually(t, func() bool { return sub(b.b.Stats(), before) == want },
 				5*time.Second, time.Millisecond, "%d of %d packets", r.count(), want.RxPackets)
 			r.mu.Lock()
@@ -206,7 +268,7 @@ func TestPipeReaders(t *testing.T) {
 		for lane, pkts := range byLane {
 			readers.Go(func() {
 				for i, pkt := range pkts {
-					laneRead(b.b, lane, pkt)
+					laneRead(b.b, lane, pkt, peerUDP(b.b))
 					if (i+1)%read == 0 {
 						laneEnd(b.b, lane)
 					}
@@ -299,7 +361,7 @@ func TestPipeSets(t *testing.T) {
 			for lane, pkts := range byLane {
 				readers.Go(func() {
 					for i, pkt := range pkts {
-						laneRead(b.b, lane, pkt)
+						laneRead(b.b, lane, pkt, peerUDP(b.b))
 						if (i+1)%(pipeSlots+pipeSlots/2) == 0 {
 							laneEnd(b.b, lane)
 						}
@@ -383,7 +445,7 @@ func TestPipeCloseBusy(t *testing.T) {
 				readers.Go(func() {
 					for !stop.Load() {
 						for _, pkt := range pkts {
-							laneRead(b.b, lane, pkt)
+							laneRead(b.b, lane, pkt, peerUDP(b.b))
 						}
 						laneEnd(b.b, lane)
 						reads.Add(1)
@@ -429,10 +491,11 @@ func TestPipeNoAllocs(t *testing.T) {
 				pkts[i] = seal(a, flowPacket(1, uint32(i)))[addrLen:]
 				pkts[i][len(pkts[i])-1] ^= 1
 			}
+			from := peerUDP(b.b)
 			drops := uint64(0)
 			read := func() {
 				for _, pkt := range pkts {
-					b.b.demux.Handle(pkt, nil)
+					b.b.demux.Handle(pkt, from)
 				}
 				b.b.demux.BatchEnd()
 				drops += pipeSlots
@@ -442,7 +505,7 @@ func TestPipeNoAllocs(t *testing.T) {
 				}
 			}
 			assert.Zero(t, testing.AllocsPerRun(200, read))
-			assert.Equal(t, Stats{RxDrops: drops}, b.b.Stats())
+			assert.Equal(t, Stats{RxDrops: drops, RxAuth: drops}, b.b.Stats())
 			assert.Equal(t, int32(1), d.pipe.made.Load(), "sets of the pipe")
 		})
 	}
@@ -467,7 +530,7 @@ func TestPipeOrder(t *testing.T) {
 			d := useNetstack(t, b, ep, 1, 1)
 			sets := make([]*rxSet, 2)
 			for i := range sets {
-				s := d.pipe.get()
+				s := d.pipe.get(true)
 				for j := range perSet {
 					pkt := seal(a, flowPacket(1, uint32(i*perSet+j)))[addrLen:]
 					s.slots[j] = append(s.slots[j][:0], pkt...)
@@ -498,6 +561,7 @@ func TestPipeSet(t *testing.T) {
 		bad     func(pkts [][]byte) []byte // The packet at index 4.
 		icv     uint64                     // Packets that fail to authenticate.
 		replays uint64                     // Packets that the replay window drops.
+		unknown uint64                     // Packets with no SA.
 	}{
 		{name: "all good"},
 		{
@@ -516,6 +580,7 @@ func TestPipeSet(t *testing.T) {
 				p[4] ^= 0xff
 				return p
 			},
+			unknown: 1,
 		},
 		{
 			name:    "copy",
@@ -544,14 +609,14 @@ func TestPipeSet(t *testing.T) {
 					drops = 1
 				}
 				for _, pkt := range pkts {
-					b.b.demux.Handle(pkt, nil)
+					b.b.demux.Handle(pkt, peerUDP(b.b))
 				}
 				b.b.demux.BatchEnd()
 				require.Eventually(t, func() bool {
 					st := b.b.Stats()
 					return st.RxPackets+st.RxDrops == 9
 				}, 5*time.Second, time.Millisecond)
-				assert.Equal(t, Stats{RxPackets: 9 - drops, RxDrops: drops}, b.b.Stats())
+				assert.Equal(t, Stats{RxPackets: 9 - drops, RxDrops: drops, RxAuth: tc.icv, RxUnknownSPI: tc.unknown}, b.b.Stats())
 				sa, ok := b.b.table.Stats(h.SPI)
 				require.True(t, ok)
 				assert.Equal(t, tc.icv, sa.ICVFailures)
@@ -571,7 +636,7 @@ func TestPipeClampMSS(t *testing.T) {
 	b.b.SetClampMTU(1280)
 	r, ep := newRecorder(t)
 	useNetstack(t, b, ep, 2, 1)
-	b.b.demux.Handle(seal(a, tcpSyn(a.v4, b.v4, header.TCPFlagSyn, 1360))[addrLen:], nil)
+	b.b.demux.Handle(seal(a, tcpSyn(a.v4, b.v4, header.TCPFlagSyn, 1360))[addrLen:], peerUDP(b.b))
 	b.b.demux.BatchEnd()
 	require.Eventually(t, func() bool { return r.count() == 1 }, 5*time.Second, time.Millisecond)
 	r.mu.Lock()
@@ -586,12 +651,17 @@ func TestPipeFull(t *testing.T) {
 		name  string
 		opens int
 		close bool // The driver closes while the read loop waits.
+		// The packets come from another address than the peer. Each one takes an open, so the read
+		// loop drops a packet when the pipe has no free set, and does not wait.
+		other bool
 	}{
 		{name: "netstack catches up", opens: 0},
 		{name: "netstack catches up with one worker", opens: 1},
 		{name: "netstack catches up with three workers", opens: 3},
 		{name: "driver closes", opens: 0, close: true},
 		{name: "driver closes with three workers", opens: 3, close: true},
+		{name: "packets from another address", opens: 0, other: true},
+		{name: "packets from another address with three workers", opens: 3, other: true},
 	}
 	// More packets than the inject queue and the sets can hold.
 	const total = 2 * (injectQueue + 2) * maxInjectBatch
@@ -606,6 +676,11 @@ func TestPipeFull(t *testing.T) {
 			defer release()
 			d := useNetstack(t, b, ep, 1, tc.opens)
 			pkts := make([][]byte, total)
+			from := peerUDP(b.b)
+			if tc.other {
+				// All of them take an open of a new binding.
+				pkts, from = pkts[:openBurst], &net.UDPAddr{IP: net.IPv4(198, 51, 100, 7), Port: 4000}
+			}
 			for i := range pkts {
 				pkts[i] = seal(a, flowPacket(1, uint32(i)))[addrLen:]
 			}
@@ -620,11 +695,30 @@ func TestPipeFull(t *testing.T) {
 					if stop.Load() {
 						return
 					}
-					b.b.demux.Handle(pkt, nil)
+					b.b.demux.Handle(pkt, from)
 					b.b.demux.BatchEnd()
 					reads.Add(1)
 				}
 			}()
+			if tc.other {
+				select {
+				case <-loop:
+				case <-time.After(5 * time.Second):
+					t.Fatal("the read loop waits for the pipe")
+				}
+				release()
+				n := uint64(len(pkts))
+				require.Eventually(t, func() bool {
+					st := b.b.Stats()
+					return st.RxPackets+st.RxDrops == n
+				}, 5*time.Second, time.Millisecond, "%d packets: %+v", n, b.b.Stats())
+				st := b.b.Stats()
+				t.Logf("%d packets: %d to the netstack, %d with no free set", n, st.RxPackets, st.RxOpenLimit)
+				assert.Positive(t, st.RxOpenLimit, "packets with no free set")
+				assert.Equal(t, st.RxDrops, st.RxOpenLimit, "drops")
+				assert.Equal(t, []uint64{n}, b.b.RxLanePackets(), "the packets that lane 0 read")
+				return
+			}
 			// The read loop waits when it reads no more and the pipe has all its sets.
 			sets := maxSets(tc.opens, 1)
 			last := int64(-1)
@@ -720,7 +814,7 @@ func TestPipeAcceptDrop(t *testing.T) {
 			offer(t, time.Now(), a, b)
 			r, ep := newRecorder(t)
 			d := useNetstack(t, b, ep, 1, 1)
-			s := d.pipe.get()
+			s := d.pipe.get(true)
 			pkt := seal(a, flowPacket(1, 7))[addrLen:]
 			if tc.link {
 				pkt = dataFrame(flowPacket(1, 7))
@@ -769,7 +863,7 @@ func TestPipeCloseWhileOpen(t *testing.T) {
 			var mine []rxPacket
 			total := 0
 			for si, n := range tc.sets {
-				s := d.pipe.get()
+				s := d.pipe.get(true)
 				for i := range n {
 					inner := flowPacket(1, uint32(total+i))
 					if si == 0 && i >= n-tc.refused {
@@ -851,6 +945,7 @@ func BenchmarkPipe(b *testing.B) {
 					}
 				}
 				sealAll()
+				from := peerUDP(y.b)
 				b.SetBytes(int64(read * len(inner[0])))
 				b.ReportAllocs()
 				i := 0
@@ -862,7 +957,7 @@ func BenchmarkPipe(b *testing.B) {
 						b.StartTimer()
 					}
 					for _, p := range pkts[i : i+read] {
-						y.b.demux.Handle(p, nil)
+						y.b.demux.Handle(p, from)
 					}
 					y.b.demux.BatchEnd()
 					i += read
@@ -896,7 +991,7 @@ func BenchmarkPipeLanes(b *testing.B) {
 					}
 				}
 			}
-			before := y.b.Stats()
+			before, from := y.b.Stats(), peerUDP(y.b)
 			var left atomic.Int64
 			left.Store(int64(b.N))
 			b.SetBytes(pipeSlots * DefaultMTU)
@@ -907,7 +1002,7 @@ func BenchmarkPipeLanes(b *testing.B) {
 				readers.Go(func() {
 					for i := 0; left.Add(-1) >= 0; i = (i + pipeSlots) % len(pkts) {
 						for _, p := range pkts[i : i+pipeSlots] {
-							laneRead(y.b, lane, p)
+							laneRead(y.b, lane, p, from)
 						}
 						laneEnd(y.b, lane)
 					}

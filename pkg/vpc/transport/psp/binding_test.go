@@ -118,13 +118,15 @@ func TestDatapath(t *testing.T) {
 func add(x, y Stats) Stats {
 	return Stats{x.RxPackets + y.RxPackets, x.RxDrops + y.RxDrops, x.RxDenied + y.RxDenied, x.RxNoDriver + y.RxNoDriver, x.RxOther + y.RxOther,
 		x.TxPackets + y.TxPackets, x.TxNoRoute + y.TxNoRoute, x.TxDrops + y.TxDrops, x.TxLimitDrops + y.TxLimitDrops,
-		x.TxTooBig + y.TxTooBig}
+		x.TxTooBig + y.TxTooBig, x.RxMalformed + y.RxMalformed, x.RxUnknownSPI + y.RxUnknownSPI,
+		x.RxOpenLimit + y.RxOpenLimit, x.RxAuth + y.RxAuth}
 }
 
 func sub(x, y Stats) Stats {
 	return Stats{x.RxPackets - y.RxPackets, x.RxDrops - y.RxDrops, x.RxDenied - y.RxDenied, x.RxNoDriver - y.RxNoDriver, x.RxOther - y.RxOther,
 		x.TxPackets - y.TxPackets, x.TxNoRoute - y.TxNoRoute, x.TxDrops - y.TxDrops, x.TxLimitDrops - y.TxLimitDrops,
-		x.TxTooBig - y.TxTooBig}
+		x.TxTooBig - y.TxTooBig, x.RxMalformed - y.RxMalformed, x.RxUnknownSPI - y.RxUnknownSPI,
+		x.RxOpenLimit - y.RxOpenLimit, x.RxAuth - y.RxAuth}
 }
 
 // TestReceive gives packets to the receive path. It opens them in place and
@@ -143,8 +145,9 @@ func TestReceive(t *testing.T) {
 		{"PSP", seal(a, pkt)[addrLen:], &capture{}, Stats{RxPackets: 1}, true},
 		{"no driver", seal(a, pkt)[addrLen:], nil, Stats{RxNoDriver: 1}, false},
 		{"driver drops", seal(a, pkt)[addrLen:], &capture{fail: true}, Stats{RxDrops: 1}, false},
-		{"unknown SA", append([]byte{pspwire.NextHdrV4, 1}, make([]byte, 100)...), &capture{}, Stats{RxDrops: 1}, false},
-		{"PSP in IPv6", []byte{pspwire.NextHdrV6, 1}, &capture{}, Stats{RxDrops: 1}, false},
+		{"bad header", append([]byte{pspwire.NextHdrV4, 1}, make([]byte, 100)...), &capture{}, Stats{RxDrops: 1, RxMalformed: 1}, false},
+		{"unknown SA", unknownSA(seal(a, pkt)[addrLen:]), &capture{}, Stats{RxDrops: 1, RxUnknownSPI: 1}, false},
+		{"PSP in IPv6", []byte{pspwire.NextHdrV6, 1}, &capture{}, Stats{RxDrops: 1, RxMalformed: 1}, false},
 		{"probe", []byte{0x02, 1}, &capture{}, Stats{RxOther: 1}, false},
 		{"empty", nil, &capture{}, Stats{RxOther: 1}, false},
 	}
@@ -156,7 +159,7 @@ func TestReceive(t *testing.T) {
 				defer b.b.drv.Store(nil)
 			}
 			before := b.b.Stats()
-			b.b.demux.Handle(tc.pkt, nil)
+			b.b.demux.Handle(tc.pkt, peerUDP(b.b))
 			assert.Equal(t, tc.want, sub(b.b.Stats(), before))
 			if tc.deliver {
 				assert.Equal(t, [][]byte{pkt}, tc.drv.got)
@@ -169,7 +172,7 @@ func TestReceive(t *testing.T) {
 	// A closed binding leaves the demux.
 	require.NoError(t, b.b.Close())
 	before := b.b.Stats()
-	b.b.demux.Handle(seal(a, pkt)[addrLen:], nil)
+	b.b.demux.Handle(seal(a, pkt)[addrLen:], peerUDP(b.b))
 	assert.Equal(t, before, b.b.Stats())
 }
 
@@ -199,7 +202,7 @@ func TestDemux(t *testing.T) {
 				b.b.demux.Probe = func(pkt []byte, _ net.Addr) { probes = append(probes, pkt) }
 			}
 			before := b.b.Stats()
-			b.b.demux.Handle(tc.pkt, nil)
+			b.b.demux.Handle(tc.pkt, peerUDP(b.b))
 			assert.Equal(t, tc.want, sub(b.b.Stats(), before))
 			if tc.wantProbe {
 				assert.Equal(t, [][]byte{tc.pkt}, probes)
@@ -790,7 +793,7 @@ func TestLinkReceive(t *testing.T) {
 func xferRaw(from *node, pkt []byte) []byte {
 	phy := seal(from, pkt)
 	if phy != nil {
-		from.other.b.demux.Handle(phy[addrLen:], nil)
+		from.other.b.demux.Handle(phy[addrLen:], peerUDP(from.other.b))
 	}
 	return phy
 }

@@ -297,8 +297,14 @@ func (r *relay) receive(from netip.AddrPort, b []byte) {
 
 func newRelay(t *testing.T, extra ...*p4.Update) *relay {
 	t.Helper()
+	return newRelayAEAD(t, aead.GCM{}, extra...)
+}
+
+// newRelayAEAD is newRelay with another AEAD.
+func newRelayAEAD(t *testing.T, cipher dp.AEAD, extra ...*p4.Update) *relay {
+	t.Helper()
 	r := &relay{dgrams: map[uint64][][]byte{}}
-	r.Pipeline = dp.New(r, aead.GCM{})
+	r.Pipeline = dp.New(r, cipher)
 	r.OnPacketIn(func(p *p4.PacketIn) bool {
 		if r.full {
 			return false
@@ -476,7 +482,7 @@ func TestPipeline(t *testing.T) {
 				binary.BigEndian.PutUint32(b[4:], spiA1In)
 				return b
 			}(),
-			drop: dp.ReasonOpen,
+			drop: dp.ReasonAuth,
 		},
 		{
 			name: "Next Header 41 on an IPv4 packet that authenticates",
@@ -844,7 +850,7 @@ func TestReceiveParts(t *testing.T) {
 			name: "an auth failure does not move the replay window",
 			rx:   []dp.RxPacket{toA2(1), forged(2), toA2(3), toA2(2)},
 			sent: []uint32{1, 3, 2}, batches: []int{3},
-			drops: map[int64][2]int64{int64(dp.ReasonOpen): {1, wire(2)}},
+			drops: map[int64][2]int64{int64(dp.ReasonAuth): {1, wire(2)}},
 		},
 		{
 			name: "a replay inside a part",

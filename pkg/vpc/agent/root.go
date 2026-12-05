@@ -458,6 +458,10 @@ func (r *root) handleLive(m any) {
 		r.pairOpen(m)
 	case peerList:
 		r.peerListMsg(m)
+	case peerFrom:
+		if rec := r.pp.recs[m.p]; rec != nil && rec.open && rec.peer != nil {
+			rec.peer.SetFromAddrs(m.addrs)
+		}
 	case pairStatus:
 		r.pairStatus(m)
 	case drainedMsg:

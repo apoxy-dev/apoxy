@@ -11,7 +11,7 @@ require (
 	github.com/alphadose/haxmap v1.4.1
 	github.com/anatol/vmtest v0.0.0-20250318022921-2f32244e2f0f
 	github.com/apoxy-dev/icx v0.19.1-0.20261006074019-0b857f6d1fb8
-	github.com/apoxy-dev/softpsp v0.0.0-20261204212700-5963fda2edb7
+	github.com/apoxy-dev/softpsp v0.0.0-20261205030638-7d0c8588802c
 	github.com/atoonk/go-afxdp v0.12.1-0.20261023084436-bef860e97e8f
 	github.com/atoonk/packetio v0.1.11
 	github.com/avast/retry-go/v4 v4.6.1

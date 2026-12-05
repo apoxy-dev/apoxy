@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/apoxy-dev/softpsp/psp"
 	"github.com/atoonk/packetio"
 )
 
@@ -24,8 +25,16 @@ const (
 	// frameAllowance is the most RX frames of one RX queue at the workers. An item over it drops
 	// (worker_allowance). It holds about 25 ms of one 7 Gbps flow of 1500-byte packets.
 	frameAllowance = 16384
-	// defaultWorker gets the packets with no SPI in the steering map.
+	// defaultWorker gets the keepalives and the probes, and the packets of a device with no
+	// steering map.
 	defaultWorker = 0
+)
+
+// The worker of a pending packet that the RX goroutine drops itself, so that it does not go to a
+// worker that also serves real sessions.
+const (
+	dropUnknownSPI = -1 // A PSP packet with an SPI that is not in the steering map.
+	dropMalformed  = -2 // A packet with a length that the parser has no state for.
 )
 
 // The names of the OS threads of the RX goroutines and of the workers, as /proc/PID/task/TID/comm
@@ -126,39 +135,75 @@ func (h *rxHandoff) reclaim(back []packetio.Desc) []packetio.Desc {
 	return back
 }
 
-// steer sets the worker of each pending packet from the map sm, and reports whether a packet had
-// no SPI in it.
+// steer sets the worker of each pending packet from the map sm, and reports whether a PSP packet
+// had no SPI in it. With no map, each packet goes to the default worker.
 func (d *Device) steer(pend []rxPending, sm *steerMap) (miss bool) {
 	for i := range pend {
-		w, ok := 0, false
-		if b := pend[i].pkt.Payload; sm != nil && len(b) >= 8 {
-			w, ok = (*sm)[binary.BigEndian.Uint32(b[4:8])]
-		}
-		if !ok || w >= len(d.workers) {
-			w, miss = defaultWorker, true
+		w, isPSP := defaultWorker, false
+		if b := pend[i].pkt.Payload; sm != nil {
+			if w, isPSP = parsed(b); isPSP {
+				var ok bool
+				if w, ok = (*sm)[binary.BigEndian.Uint32(b[4:8])]; !ok {
+					w, miss = dropUnknownSPI, true
+				} else if w >= len(d.workers) {
+					w, miss = defaultWorker, true
+				}
+			}
 		}
 		pend[i].w = w
 	}
 	return miss
 }
 
+// parsed tells how the parser of relay.p4 takes a payload, from its length: as a PSP packet, or
+// else the worker of a keepalive or a probe (the default worker), or a drop.
+func parsed(payload []byte) (w int, isPSP bool) {
+	n := uint32(len(payload))
+	switch {
+	case n == 1 && payload[0] == keepalive:
+		return defaultWorker, false
+	case n < pspMin:
+		return dropMalformed, false
+	case n >= probeMin && binary.BigEndian.Uint16(payload) == probe:
+		return defaultWorker, false
+	}
+	return 0, true
+}
+
 // handoff gives the pending packets of the turn to their workers, one item for each worker, in
 // order. sm is the steering map that the RX goroutine read after it took the frames of the turn.
-// Before a packet goes to the default worker, it reads the map again. The frames of a dropped item
-// go to free.
+// When a PSP packet has no worker in sm, it reads the map again under the read lock. The frames of
+// a dropped packet or item go to free.
 func (d *Device) handoff(h *rxHandoff, sm *steerMap, free []packetio.Desc) []packetio.Desc {
+	// A write changes the steering map and the counters under the write lock. The drops count under
+	// the read lock, as the workers count, so a miss reads the map again under that lock.
+	locked := false
 	if d.steer(h.pend, sm) {
+		d.p.mu.RLock()
+		locked = true
 		if sm2 := d.p.steering.Load(); sm2 != sm {
 			d.steer(h.pend, sm2)
 		}
 	}
 	for _, p := range h.pend {
+		if p.w < 0 {
+			if !locked {
+				d.p.mu.RLock()
+				locked = true
+			}
+			d.p.drop(earlyReason(p), len(p.pkt.Payload))
+			free = append(free, p.desc)
+			continue
+		}
 		it := h.items[p.w]
 		if it == nil {
 			it = h.outs[p.w].next()
 			h.items[p.w] = it
 		}
 		it.rx, it.descs = append(it.rx, p.pkt), append(it.descs, p.desc)
+	}
+	if locked {
+		d.p.mu.RUnlock()
 	}
 	clear(h.pend)
 	h.pend = h.pend[:0]
@@ -170,6 +215,18 @@ func (d *Device) handoff(h *rxHandoff, sm *steerMap, free []packetio.Desc) []pac
 		free = d.give(d.workers[w], &h.outs[w], it, &h.out, free)
 	}
 	return free
+}
+
+// earlyReason is the drop reason of a packet that the RX goroutine drops: malformed for a PSP header
+// that the parser drops, as in the pipeline, else unknown_spi.
+func earlyReason(p rxPending) uint8 {
+	if p.w == dropMalformed {
+		return ReasonMalformed
+	}
+	if _, err := psp.ParseTrunkHeader(p.pkt.Payload); err != nil {
+		return ReasonMalformed
+	}
+	return ReasonUnknownSPI
 }
 
 // give sends it to w with no wait. An item over the frame allowance of its RX queue, or with no
@@ -186,9 +243,11 @@ func (d *Device) give(w *worker, o *rxOut, it *workItem, out *int, free []packet
 			reason = ReasonWorkerFull
 		}
 	}
+	d.p.mu.RLock()
 	for _, p := range it.rx {
 		d.p.drop(reason, len(p.Payload))
 	}
+	d.p.mu.RUnlock()
 	free = append(free, it.descs...)
 	o.release(it)
 	return free

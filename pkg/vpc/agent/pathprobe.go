@@ -113,6 +113,9 @@ type discIO struct {
 	inner func(p *psp.Peer, payload []byte, to netip.AddrPort) error
 	// mtu is the inner size of the largest PSP packet that the agent sends.
 	mtu func() int
+	// from adds the IP address of a new peer-reflexive address to the addresses that the direct
+	// peer sends from (psp.Peer.AddFromAddr).
+	from func(netip.AddrPort)
 }
 
 // Messages from the pair to discovery.
@@ -154,11 +157,11 @@ type (
 		d    *discovery
 		addr netip.AddrPort
 	}
-	// discReflexive is a new peer-reflexive address: the source of a valid request of the peer
-	// that is not a candidate of its round.
+	// discReflexive is the peer-reflexive addresses after a change: the sources of valid requests
+	// of the peer that are not candidates of its round, the oldest first.
 	discReflexive struct {
-		d    *discovery
-		addr netip.AddrPort
+		d     *discovery
+		addrs []netip.AddrPort
 	}
 	// discProbing tells that the discovery started or stopped to probe: a run of a round or a
 	// challenge runs.
@@ -449,7 +452,11 @@ func (d *discovery) newRound(m discRound, now time.Time) {
 			d.cands = append(d.cands, a)
 		}
 	}
-	d.reflexive = slices.DeleteFunc(d.reflexive, func(a netip.AddrPort) bool { return slices.Contains(d.cands, a) })
+	kept := slices.DeleteFunc(d.reflexive, func(a netip.AddrPort) bool { return slices.Contains(d.cands, a) })
+	if len(kept) != len(d.reflexive) {
+		d.up.Send(discReflexive{d: d, addrs: slices.Clone(kept)})
+	}
+	d.reflexive = kept
 	if !d.direct {
 		d.startMain(now)
 	}
@@ -599,6 +606,10 @@ func (d *discovery) requestIn(p p2p.Probe, m discPkt, now time.Time) {
 	}
 	// No timer removes the old limits when no run is due, so remove them before their use.
 	d.prune(now)
+	// The binding gets a new source before the reply: the PSP test of the peer can come from there.
+	if m.via == nil {
+		d.learn(m.from, now)
+	}
 	if d.allowReply(m.from, now) {
 		r := p2p.Probe{Reply: true, SID: d.role.sid, TxID: p.TxID, Round: p.Round, Counter: p.Counter}
 		var err error
@@ -611,9 +622,6 @@ func (d *discovery) requestIn(p p2p.Probe, m discPkt, now time.Time) {
 		if err != nil {
 			slog.Debug("Failed to send a path probe reply to a peer", "address", m.from, "error", err)
 		}
-	}
-	if m.via == nil {
-		d.learn(m.from, now)
 	}
 }
 
@@ -637,11 +645,12 @@ func (d *discovery) learn(from netip.AddrPort, now time.Time) {
 		return
 	}
 	if !slices.Contains(d.reflexive, from) {
+		d.io.from(from)
 		if len(d.reflexive) == maxRound {
 			d.reflexive = d.reflexive[1:]
 		}
 		d.reflexive = append(d.reflexive, from)
-		d.up.Send(discReflexive{d: d, addr: from})
+		d.up.Send(discReflexive{d: d, addrs: slices.Clone(d.reflexive)})
 	}
 	_, recent := d.chal[from]
 	probing := slices.ContainsFunc(d.runs, func(r *discRun) bool {

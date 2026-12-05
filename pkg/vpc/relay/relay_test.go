@@ -16,6 +16,7 @@ import (
 
 	"github.com/apoxy-dev/softpsp/psp"
 	"github.com/google/go-cmp/cmp"
+	p4 "github.com/p4lang/p4runtime/go/p4/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/testing/protocmp"
@@ -104,6 +105,38 @@ func TestDataPlaneMetrics(t *testing.T) {
 				assert.True(t, ok, "the drop series of %s", reason)
 			}
 		})
+	}
+}
+
+// dropsTarget is a data plane whose drop counter gives each reason as its own packet count.
+type dropsTarget struct{ *dp.Pipeline }
+
+func (d dropsTarget) Read(ctx context.Context, req *p4.ReadRequest, each func(*p4.Entity)) error {
+	for _, e := range req.GetEntities() {
+		if e.GetCounterEntry().GetCounterId() != dp.CounterDrops {
+			return d.Pipeline.Read(ctx, req, each)
+		}
+	}
+	for i := range int64(32) {
+		each(&p4.Entity{Entity: &p4.Entity_CounterEntry{CounterEntry: &p4.CounterEntry{CounterId: dp.CounterDrops,
+			Index: &p4.Index{Index: i}, Data: &p4.CounterData{PacketCount: i}}}})
+	}
+	return nil
+}
+
+// TestDropLabels checks the label of each drop reason of the PSP receive path in the drop metric.
+func TestDropLabels(t *testing.T) {
+	r, err := relay.NewRouter(relay.Config{Relay: &dpv1.RelayRef{Id: relayID}, Target: dropsTarget{dp.New(noSend{}, aead.GCM{})},
+		Addresses: &vpctest.Addresses{}})
+	require.NoError(t, err)
+	labels := map[string]uint8{
+		"malformed": dp.ReasonMalformed, "unknown_spi": dp.ReasonUnknownSPI, "old_session": dp.ReasonOldSession,
+		"unknown_source": dp.ReasonUnknownSource, "open": dp.ReasonOpen, "auth": dp.ReasonAuth,
+	}
+	for label, reason := range labels {
+		got, ok := metric(t, r, "apoxy_vpc_relay_dropped_packets_total", "reason", label)
+		assert.True(t, ok, "the series of %s", label)
+		assert.Equal(t, float64(reason), got, label)
 	}
 }
 

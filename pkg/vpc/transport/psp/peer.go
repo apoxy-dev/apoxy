@@ -5,6 +5,7 @@ package psp
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -33,6 +34,8 @@ type Peer struct {
 	flows [flowSlots]atomic.Uint32
 	// srcs is the receive source check of a direct peer, from SetDirect.
 	srcs atomic.Pointer[prefixSet]
+	// from has the IP addresses that the peer sends from, from SetFromAddrs.
+	from atomic.Pointer[[]netip.Addr]
 
 	// Guarded by b.mu. routes are the link routes, or the direct routes of a direct peer.
 	routes  []netip.Prefix
@@ -44,6 +47,40 @@ type Peer struct {
 func (p *Peer) SetAddr(addr netip.AddrPort) {
 	addr = netip.AddrPortFrom(addr.Addr().Unmap(), addr.Port())
 	p.addr.Store(&addr)
+}
+
+// SetFromAddrs replaces the IP addresses that the peer sends from. PSP packets of its SAs from them
+// take no open of the open limit of admit. AddRelay and AddDirect set the IP address that they get.
+func (p *Peer) SetFromAddrs(addrs []netip.Addr) {
+	var ips []netip.Addr
+	for _, a := range addrs {
+		if a = a.Unmap(); a.IsValid() && !a.IsUnspecified() && !slices.Contains(ips, a) {
+			ips = append(ips, a)
+		}
+	}
+	p.from.Store(&ips)
+}
+
+// AddFromAddr adds an IP address that the peer sends from, until the next SetFromAddrs. Discovery
+// adds a new peer-reflexive address with it before its reply, as the PSP test can come from there.
+func (p *Peer) AddFromAddr(addr netip.Addr) {
+	if addr = addr.Unmap(); !addr.IsValid() || addr.IsUnspecified() {
+		return
+	}
+	for {
+		old := p.from.Load()
+		var ips []netip.Addr
+		if old != nil {
+			if slices.Contains(*old, addr) {
+				return
+			}
+			ips = slices.Clone(*old)
+		}
+		ips = append(ips, addr)
+		if p.from.CompareAndSwap(old, &ips) {
+			return
+		}
+	}
 }
 
 // Addr returns the address that packets to the peer go to.

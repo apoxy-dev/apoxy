@@ -5,6 +5,7 @@ package dp
 import (
 	"errors"
 	"math"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 
@@ -96,33 +97,76 @@ func newKey(a AEAD, key []byte) (AEADKey, psp.Version, error) {
 
 var _ PspSa = (*part)(nil)
 
-// Open is the first half of keys.open, in parse. With the RX entry of spi before its end time, and
-// the version of the entry and a sequence number in the packet, it adds one open op of the packet
-// to the batch and gives 0. Else it gives the drop reason. It sets the port, session, SPI and lane
-// of the RX entry and the VNI of the packet in m.
-func (x *part) Open(pkt *packet, spi uint32, m *meta) uint8 {
+// Open is the first half of keys.open, in parse. It gives the reason of the first failed check: the
+// RX entry of spi, its session and source, the version and a sequence number. Else it sets m and
+// gives 0, with an open op in the batch unless the port has the drop action.
+func (x *part) Open(pkt *packet, spi uint32, from netip.AddrPort, m *meta) uint8 {
 	sa := x.st.rx[spi]
-	switch {
-	case sa == nil || sa.ended(x.now):
+	if sa == nil || sa.ended(x.now) {
 		return ReasonUnknownSPI
-	case psp.Version(pkt.h.psp.version) != sa.version || pkt.h.vc.flags&psp.FlagSeq == 0:
+	}
+	r, open := x.st.fromSession(sa, from, m)
+	switch {
+	case r != 0:
+		return r
+	case open && (psp.Version(pkt.h.psp.version) != sa.version || pkt.h.vc.flags&psp.FlagSeq == 0):
 		return ReasonOpen
 	}
-	mem, off := x.tx.in(pkt.mem, pkt.in)
-	pkt.mem, pkt.sa, pkt.op = mem, sa, len(x.tx.opens)
-	x.tx.opens = append(x.tx.opens, AEADOp{Key: sa.key, Mem: mem, Off: off, Len: len(pkt.in)})
 	m.port, m.saSession, m.spi, m.lane, m.vni = sa.port, sa.session, sa.spi, sa.lane, pkt.h.vc.vni
+	if open {
+		mem, off := x.tx.in(pkt.mem, pkt.in)
+		pkt.mem, pkt.sa, pkt.op = mem, sa, len(x.tx.opens)
+		x.tx.opens = append(x.tx.opens, AEADOp{Key: sa.key, Mem: mem, Off: off, Len: len(pkt.in)})
+	}
 	return 0
 }
 
 // ended reports whether the end time of sa is at or before now, in Unix nanoseconds.
 func (sa *rxSA) ended(now int64) bool { return sa.end != 0 && now >= sa.end }
 
+// fromSession gives the reason with which check_in drops a packet of sa from src, or 0. It sets m.p
+// for a drop. open is false for the drop action of a port: ports drops it with any reason, also 0.
+func (s *state) fromSession(sa *rxSA, src netip.AddrPort, m *meta) (reason uint8, open bool) {
+	e := s.ports[sa.port]
+	if e == nil {
+		return ReasonOldSession, false
+	}
+	a, ok := e.action.(PortAction)
+	if !ok {
+		if _, ok := e.action.(DropAction); ok {
+			return 0, false
+		}
+		return ReasonOldSession, false
+	}
+	port := src.Port()
+	lane := a.Addr.IsValid() && src.Addr() == a.Addr.Addr() && port != 0 &&
+		(port == uint16(a.Lanes>>32) || port == uint16(a.Lanes>>16) || port == uint16(a.Lanes))
+	var r uint8
+	switch {
+	case a.Session != sa.session:
+		r = ReasonOldSession
+	case !src.IsValid() || src != a.Addr && src != a.Prev && !lane:
+		r = ReasonUnknownSource
+	default:
+		return 0, true
+	}
+	m.p = portT{trunk: p4bit(a.Trunk), session: a.Session, tag: a.Tag, addr: a.Addr, prev: a.Prev, lanes: a.Lanes, seen: a.Seen, mtu: a.MTU, meterIndex: a.MeterIndex}
+	return r, false
+}
+
 // Opened is the second half of keys.open, in apply in RX order, after the AEAD: the result of the
 // open op, Next Header and the replay window. Then the packet after the PSP header is the payload.
 func (x *part) Opened(pkt *packet, m *meta) uint8 {
+	if pkt.sa == nil {
+		// Open gave no open op: ports reads the same tables in this part, and its drop action drops
+		// the packet.
+		return 0
+	}
 	op := &x.tx.opens[pkt.op]
-	payload, ok := pkt.sa.opened(pkt.h.vc.seq, x.tx.memories()[op.Mem][op.Off:op.Off+op.Len], op.OK)
+	if !op.OK {
+		return ReasonAuth
+	}
+	payload, ok := pkt.sa.opened(pkt.h.vc.seq, x.tx.memories()[op.Mem][op.Off:op.Off+op.Len])
 	if !ok {
 		return ReasonOpen
 	}
@@ -134,20 +178,16 @@ func (x *part) Opened(pkt *packet, m *meta) uint8 {
 func (x *part) Count(_ *packet, spi uint32) { x.st.count(spi) }
 
 // opened is keys.open after the AEAD opened the PSP packet pkt with the sequence number seq in
-// place: ok tells that pkt authenticates. It checks Next Header and the replay window, and moves
-// seq. It returns the payload, or false. It does not count the packet: check_in counts it after the
-// meters.
-func (sa *rxSA) opened(seq uint32, pkt []byte, ok bool) ([]byte, bool) {
-	if !ok {
-		return nil, false
-	}
+// place, and pkt authenticated. It checks Next Header and the replay window, and moves seq. It
+// returns the payload, or false. It does not count the packet: check_in counts it after the meters.
+func (sa *rxSA) opened(seq uint32, pkt []byte) ([]byte, bool) {
 	end := len(pkt) - psp.ICVLen
 	payload := pkt[psp.PrefixLen:end:end]
 	if psp.CheckTrunk(pkt, payload) != nil {
 		return nil, false
 	}
 	sa.mu.Lock()
-	ok = sa.window.Check(seq)
+	ok := sa.window.Check(seq)
 	last := sa.window.Last()
 	sa.mu.Unlock()
 	if !ok {

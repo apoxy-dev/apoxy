@@ -183,6 +183,7 @@ var dropLabels = map[uint8]string{
 	dp.ReasonQUICFull:        "quic_full",
 	dp.ReasonWorkerFull:      "worker_full",
 	dp.ReasonWorkerAllowance: "worker_allowance",
+	dp.ReasonAuth:            "auth",
 }
 
 var dropsDesc = prometheus.NewDesc("apoxy_vpc_relay_dropped_packets_total",

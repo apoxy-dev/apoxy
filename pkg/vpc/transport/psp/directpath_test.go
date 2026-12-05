@@ -452,7 +452,7 @@ func TestTakeOutSources(t *testing.T) {
 			}
 			b.b.demux.BatchEnd()
 			waitRx(t, b, before, 4)
-			assert.Equal(t, Stats{RxPackets: 3, RxDrops: 1}, sub(b.b.Stats(), before))
+			assert.Equal(t, Stats{RxPackets: 3, RxDrops: 1, RxAuth: 1}, sub(b.b.Stats(), before))
 			for _, i := range []int{0, 1, 3} {
 				got := takeOne(t, b)
 				assert.Equal(t, byte(i), got.pkt[len(got.pkt)-1])
@@ -576,7 +576,7 @@ func TestRemoveDirect(t *testing.T) {
 	before := b.b.Stats()
 	b.b.demux.Handle(early[addrLen:], net.UDPAddrFromAddrPort(addrOf(a.tr)))
 	b.b.demux.BatchEnd()
-	assert.Equal(t, Stats{RxDrops: 1}, sub(b.b.Stats(), before))
+	assert.Equal(t, Stats{RxDrops: 1, RxUnknownSPI: 1}, sub(b.b.Stats(), before))
 	noTake(t, b)
 }
 

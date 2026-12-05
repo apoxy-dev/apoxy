@@ -342,7 +342,7 @@ func TestPipeJoin(t *testing.T) {
 						}
 					}
 					pkts = append(pkts, pkt)
-					b.b.demux.Handle(bytes.Clone(pkt), nil)
+					b.b.demux.Handle(bytes.Clone(pkt), peerUDP(b.b))
 					if e.end {
 						b.b.demux.BatchEnd()
 					}
@@ -355,7 +355,7 @@ func TestPipeJoin(t *testing.T) {
 					st := b.b.Stats()
 					return st.RxPackets+st.RxDrops == total
 				}, 5*time.Second, time.Millisecond)
-				assert.Equal(t, Stats{RxPackets: total - tc.drops, RxDrops: tc.drops}, b.b.Stats())
+				assert.Equal(t, Stats{RxPackets: total - tc.drops, RxDrops: tc.drops, RxAuth: tc.icv}, b.b.Stats())
 				sa, ok := b.b.table.Stats(h.SPI)
 				require.True(t, ok)
 				assert.Equal(t, tc.icv, sa.ICVFailures)
@@ -414,7 +414,7 @@ func TestPipeJoinLink(t *testing.T) {
 					if link {
 						b.l.HandleData(dataFrame(pkt))
 					} else {
-						laneRead(b.b, 1, seal(a, pkt)[addrLen:])
+						laneRead(b.b, 1, seal(a, pkt)[addrLen:], peerUDP(b.b))
 					}
 				}
 				if link {

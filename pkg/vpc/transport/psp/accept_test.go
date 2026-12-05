@@ -252,11 +252,11 @@ func TestDeniedBatch(t *testing.T) {
 			before := b.b.Stats()
 			for _, phy := range batch {
 				require.NotNil(t, phy)
-				b.b.demux.Handle(phy[addrLen:], nil)
+				b.b.demux.Handle(phy[addrLen:], peerUDP(b.b))
 			}
 			b.b.demux.BatchEnd()
 			waitRx(t, b, before, uint64(len(batch)))
-			assert.Equal(t, Stats{RxPackets: 2, RxDrops: 3, RxDenied: 2}, sub(b.b.Stats(), before))
+			assert.Equal(t, Stats{RxPackets: 2, RxDrops: 3, RxDenied: 2, RxAuth: 1}, sub(b.b.Stats(), before))
 			assert.Equal(t, ch, takeOne(t, b).pkt)
 			noTake(t, b)
 			assert.Eventually(t, func() bool { return len(sink.packets()) >= 1 }, 5*time.Second, time.Millisecond)
@@ -286,7 +286,7 @@ func TestDeniedReplay(t *testing.T) {
 				b.b.SetExported(st.export)
 				before := b.b.Stats()
 				// Open works in place, so each step gives a new copy of the PSP packet.
-				b.b.demux.Handle(bytes.Clone(phy[addrLen:]), nil)
+				b.b.demux.Handle(bytes.Clone(phy[addrLen:]), peerUDP(b.b))
 				b.b.demux.BatchEnd()
 				waitRx(t, b, before, 1)
 				assert.Equal(t, st.want, sub(b.b.Stats(), before), st.name)

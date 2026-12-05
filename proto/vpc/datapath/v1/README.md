@@ -262,11 +262,14 @@ The relay that gets a trunk packet drops it at the first of these checks that
 fails:
 
 1. The packet has the form of a PSP packet (`malformed`).
-2. A trunk SA that this relay gave has its SPI (`unknown_spi`), and the ICV
-   and the replay window of the SA pass (`open`).
+2. A trunk SA that this relay gave has its SPI (`unknown_spi`).
 3. The SA is of the open mesh session with the other relay (`old_session`).
 4. The packet comes from the PSP socket that the other relay gave in `Open`:
-   the same IP address and port (`unknown_source`).
+   the same IP address and port (`unknown_source`). The relay does checks 3
+   and 4 before the decrypt, so that a packet from another source costs no
+   decrypt. Then the packet has the PSP version of the SA and a sequence
+   number (`open`), the ICV of the SA passes (`auth`), and the replay window
+   of the SA (`open`).
 5. A trunk packet with tag 0 goes to the relay itself: a probe gets its
    answer, and an answer ends the probe run with the same ID.
 6. A record of the other relay on that session has the tag (`no_context`).

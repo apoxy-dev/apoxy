@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -447,22 +448,42 @@ func TestSteering(t *testing.T) {
 	})
 }
 
-// TestSteerTurn checks the worker of each packet of a turn: the worker of its SPI in the map, else
-// the default worker. Before a packet goes to the default worker, the RX goroutine reads the map
-// one more time.
+// TestSteerTurn checks the worker of each packet of a turn, from the map that the RX goroutine
+// reads again before a miss: a drop for an unknown SPI or a bad length, keepalives to the default.
 func TestSteerTurn(t *testing.T) {
-	spi := func(s uint32) []byte { return binary.BigEndian.AppendUint32([]byte{0, 0, 0, 0}, s) }
+	// spi returns a PSP header with an SPI, in a payload of the length of the smallest PSP packet.
+	spi := func(id uint32) []byte {
+		b := make([]byte, pspMin)
+		require.NoError(t, psp.PutHeader(psp.Header{NextHdr: psp.NextHdrV4, SPI: id, Flags: psp.FlagSeq}, b))
+		return b
+	}
+	badHeader := make([]byte, pspMin)
+	binary.BigEndian.PutUint32(badHeader[4:], 0x301)
+	probePayload := make([]byte, probeMin)
+	binary.BigEndian.PutUint16(probePayload, probe)
+	// shortSPI and probeSPI have the bytes of SPI 0x201 where a PSP packet has its SPI.
+	shortSPI := spi(0x201)[:pspMin-1]
+	probeSPI := slices.Clone(probePayload)
+	binary.BigEndian.PutUint32(probeSPI[4:], 0x201)
+	const noDrop = 0
 	cases := []struct {
 		name    string
 		turn    *steerMap // The map that the RX goroutine read after the frames of the turn.
 		now     *steerMap // The map of the pipeline at the handoff.
 		payload []byte
-		worker  int
+		worker  int   // The worker of the packet, or -1 when it drops.
+		drop    uint8 // The reason of a drop.
 	}{
 		{name: "an SPI in the map", turn: &steerMap{0x201: 2}, now: &steerMap{0x201: 2}, payload: spi(0x201), worker: 2},
-		{name: "an SPI that is not in the map", turn: &steerMap{0x201: 2}, now: &steerMap{0x201: 2}, payload: spi(0x301), worker: defaultWorker},
+		{name: "an SPI that is not in the map", turn: &steerMap{0x201: 2}, now: &steerMap{0x201: 2}, payload: spi(0x301), worker: -1, drop: ReasonUnknownSPI},
+		{name: "a header that the parser drops, with an SPI that is not in the map", turn: &steerMap{0x201: 2}, now: &steerMap{0x201: 2}, payload: badHeader, worker: -1, drop: ReasonMalformed},
 		{name: "no map", payload: spi(0x201), worker: defaultWorker},
-		{name: "a short payload", turn: &steerMap{0x201: 2}, now: &steerMap{0x201: 2}, payload: []byte{1, 2, 3}, worker: defaultWorker},
+		{name: "a short payload", turn: &steerMap{0x201: 2}, now: &steerMap{0x201: 2}, payload: []byte{1, 2, 3}, worker: -1, drop: ReasonMalformed},
+		{name: "one byte that is not a keepalive", turn: &steerMap{}, now: &steerMap{}, payload: []byte{keepalive + 1}, worker: -1, drop: ReasonMalformed},
+		{name: "a keepalive", turn: &steerMap{}, now: &steerMap{}, payload: []byte{keepalive}, worker: defaultWorker},
+		{name: "a probe", turn: &steerMap{}, now: &steerMap{}, payload: probePayload, worker: defaultWorker},
+		{name: "a short payload with an SPI in the map", turn: &steerMap{0x201: 2}, now: &steerMap{0x201: 2}, payload: shortSPI, worker: -1, drop: ReasonMalformed},
+		{name: "a probe with an SPI in the map", turn: &steerMap{0x201: 2}, now: &steerMap{0x201: 2}, payload: probeSPI, worker: defaultWorker},
 		{name: "a worker that the device does not have", turn: &steerMap{0x201: 7}, now: &steerMap{0x201: 7}, payload: spi(0x201), worker: defaultWorker},
 		{name: "a new SPI after the read of the turn", turn: &steerMap{}, now: &steerMap{0x201: 1}, payload: spi(0x201), worker: 1},
 	}
@@ -473,7 +494,14 @@ func TestSteerTurn(t *testing.T) {
 			h := e.newRxHandoff()
 			h.pend = append(h.pend, rxPending{pkt: RxPacket{Payload: tc.payload}, desc: packetio.Desc{Addr: 1}})
 			free := e.handoff(h, tc.turn, nil)
-			assert.Empty(t, free, "no drop")
+			if tc.drop != noDrop {
+				assert.Equal(t, []packetio.Desc{{Addr: 1}}, free, "the frame of the drop")
+				assert.Equal(t, 1, counted(e.Device, tc.drop), "drops")
+				assert.Equal(t, uint64(len(tc.payload)), e.p.drops[tc.drop].bytes.Load(), "drop bytes")
+				assert.Zero(t, h.out, "frames at the workers")
+			} else {
+				assert.Empty(t, free, "no drop")
+			}
 			for w, wk := range e.workers {
 				if w == tc.worker {
 					require.Len(t, wk.in, 1, "worker %d", w)

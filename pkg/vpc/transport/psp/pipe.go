@@ -80,6 +80,9 @@ type rxReader struct {
 	p    *rxPipe          // The pipe of cur.
 	cur  *rxSet           // The set of this read. Nil until the read loop adds a packet.
 	used bool             // The read loop is one of the readers of the pipe.
+	// queued tells that this read gave a packet to the read batch of a driver with no pipe. It is
+	// atomic, as tests also read on the demux of a binding while its transport reads.
+	queued atomic.Bool
 }
 
 // retire ends the state of r in a pipe other than p, after a new driver or a new binding. The
@@ -166,9 +169,9 @@ func (p *rxPipe) newSet() *rxSet {
 	return s
 }
 
-// add copies pkt from the outer address from into the set of this read of reader r. It drops pkt
-// when the pipe stops. Only the read loop of r calls it, after retire made r read for p.
-func (p *rxPipe) add(r *rxReader, pkt []byte, from netip.AddrPort) {
+// add copies pkt from the address from into the set of this read of reader r, on the read loop of r
+// after retire. It drops pkt when the pipe stops, or when it has no free set and wait is false.
+func (p *rxPipe) add(r *rxReader, pkt []byte, from netip.AddrPort, wait bool) {
 	if r.cur == nil {
 		if !r.used && r.lane >= 0 {
 			// The pipe can have more sets from now on. A relay session adds no sets: the
@@ -176,8 +179,12 @@ func (p *rxPipe) add(r *rxReader, pkt []byte, from netip.AddrPort) {
 			r.used = true
 			p.readers.Add(1)
 		}
-		if r.cur = p.get(); r.cur == nil {
-			p.d.b.stats.rxDrops.Add(1)
+		if r.cur = p.get(wait); r.cur == nil {
+			if !wait && !p.stopped() {
+				p.d.b.rejectRead(r, errOpenLimit)
+			} else {
+				p.d.b.stats.rxDrops.Add(1)
+			}
 			return
 		}
 		r.cur.link = r.link
@@ -191,13 +198,16 @@ func (p *rxPipe) add(r *rxReader, pkt []byte, from netip.AddrPort) {
 }
 
 // get returns a free set, or a new set while the pipe has fewer sets than maxSets. Else
-// it waits for a free set. It returns nil when the pipe stops.
-func (p *rxPipe) get() *rxSet {
+// it waits for a free set when wait is true, or returns nil. It returns nil when the pipe stops.
+func (p *rxPipe) get(wait bool) *rxSet {
 	var s *rxSet
 	select {
 	case s = <-p.free:
 	default:
 		if s = p.grow(); s == nil {
+			if !wait {
+				return nil
+			}
 			select {
 			case s = <-p.free:
 			case <-p.done:
@@ -276,8 +286,8 @@ func (p *rxPipe) openSet(s *rxSet) {
 		var err error
 		if s.link != nil {
 			inner, err = peerconn.OpenData(pkt, b.vni, s.link.routed)
-		} else {
-			inner, o, err = b.rxq.Open(pkt)
+		} else if inner, o, err = b.rxq.Open(pkt); err != nil {
+			b.failedOpen(err)
 		}
 		if err != nil {
 			s.res[i] = openResult{}

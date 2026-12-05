@@ -67,6 +67,7 @@ func (b *Binding) AddDirect(addr netip.AddrPort) (*Peer, error) {
 	}
 	p.rx = rx
 	p.SetAddr(addr)
+	p.SetFromAddrs([]netip.Addr{addr.Addr()})
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.ctx.Err() != nil {

@@ -525,7 +525,7 @@ func (w *pipe) pspSa() {
 	for _, m := range w.prog.extern(pspSa).methods {
 		switch {
 		case w.sp != nil && m.name == "open":
-			w.p("// Open is the first half of %s.open, in parse: 0 and one open op, or a drop reason.", w.keys.name)
+			w.p("// Open is the first half of %s.open, in parse: a drop reason, or 0 and at most one open op.", w.keys.name)
 			w.p("Open%s", w.signature(m, "pkt *packet", "m *meta"))
 			w.p("// Opened is the second half of %s.open, in apply in RX order, after the AEAD.", w.keys.name)
 			w.p("Opened(pkt *packet, m *meta) %s", w.goType(m, m.ret))

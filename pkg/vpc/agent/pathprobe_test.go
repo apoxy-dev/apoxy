@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -87,6 +88,9 @@ type ppEnd struct {
 	d     *discovery
 	via   *psp.Peer // The direct peer of this side for the other side.
 	other *ppEnd
+	// froms has the addresses that discovery gave discIO.from, each with the packets that this side
+	// sent to it before.
+	froms []ppFrom
 	// wrongSA makes the inner packets of this side come through another SA.
 	wrongSA atomic.Bool
 	chk     atomic.Pointer[check]
@@ -112,7 +116,7 @@ func newPPEnd(t *testing.T, role probeRole, times discTimes) *ppEnd {
 	t.Helper()
 	conn, addr := newPPConn(t)
 	e := &ppEnd{conn: conn, addr: addr, up: proc.NewMailbox(0), role: role, via: new(psp.Peer)}
-	e.d = newDiscovery(e.up, role, discIO{sock: conn, inner: e.inner, mtu: func() int { return ppMTU }}, times)
+	e.d = newDiscovery(e.up, role, discIO{sock: conn, inner: e.inner, mtu: func() int { return ppMTU }, from: e.from}, times)
 	done := make(chan struct{})
 	go e.read()
 	go e.pair(done)
@@ -132,6 +136,20 @@ func newPPEnd(t *testing.T, role probeRole, times discTimes) *ppEnd {
 		_ = conn.Close()
 	})
 	return e
+}
+
+// ppFrom is an address that discovery gave discIO.from, and the packets sent to it before.
+type ppFrom struct {
+	addr netip.AddrPort
+	sent int
+}
+
+// from is discIO.from of the end.
+func (e *ppEnd) from(a netip.AddrPort) {
+	sent := len(e.conn.sentTo(a))
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.froms = append(e.froms, ppFrom{addr: a, sent: sent})
 }
 
 // read is the read path of the agent socket for the probes.
@@ -256,7 +274,10 @@ func TestPathProbeRound(t *testing.T) {
 
 	// b had no round: the source of a is peer-reflexive, and its challenge passes.
 	refl := waitFind[discReflexive](t, b, time.Second, nil)
-	assert.Equal(t, a.addr, refl.addr)
+	assert.Equal(t, []netip.AddrPort{a.addr}, refl.addrs)
+	b.mu.Lock()
+	assert.Equal(t, []ppFrom{{addr: a.addr}}, b.froms, "b gives the binding the source of a before a packet to a")
+	b.mu.Unlock()
 	waitFind(t, b, 2*time.Second, func(m discPassed) bool { return m.addr == a.addr })
 	// The challenge is a probe run of b, which ends at its pass.
 	waitFind(t, b, time.Second, func(m discProbing) bool { return m.on })
@@ -279,6 +300,38 @@ func TestPathProbeRound(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return len(find(b, func(m discPassed) bool { return m.addr == a.addr })) == 2
 	}, 2*time.Second, 10*time.Millisecond)
+
+	// A round that has the source of the peer removes it from the peer-reflexive addresses.
+	b.d.mb.Send(discRound{round: 1, addrs: []netip.AddrPort{a.addr}})
+	waitFind(t, b, time.Second, func(m discReflexive) bool { return len(m.addrs) == 0 })
+}
+
+// TestLearnReflexive checks the lists of peer-reflexive addresses that discovery sends: each new
+// address adds to the list, the oldest goes after maxRound, and a round removes its candidates.
+func TestLearnReflexive(t *testing.T) {
+	up := proc.NewMailbox(0)
+	var added []netip.AddrPort
+	d := newDiscovery(up, probeRole{}, discIO{from: func(a netip.AddrPort) { added = append(added, a) }}, discTimes{})
+	d.direct = true // No challenge runs.
+	addrs := make([]netip.AddrPort, maxRound+1)
+	for i := range addrs {
+		addrs[i] = netip.AddrPortFrom(netip.AddrFrom4([4]byte{198, 51, 100, byte(i + 1)}), 4000)
+		d.learn(addrs[i], time.Now())
+	}
+	d.learn(addrs[maxRound], time.Now()) // An address that discovery has: no message.
+	d.newRound(discRound{round: 1, addrs: []netip.AddrPort{addrs[2], addrs[5]}}, time.Now())
+	var got [][]netip.AddrPort
+	for _, m := range up.Take() {
+		got = append(got, m.(discReflexive).addrs)
+	}
+	require.Len(t, got, maxRound+2)
+	for i := range maxRound {
+		assert.Equal(t, addrs[:i+1], got[i], "after %d addresses", i+1)
+	}
+	assert.Equal(t, addrs[1:], got[maxRound], "the oldest address goes")
+	kept := slices.DeleteFunc(slices.Clone(addrs[1:]), func(a netip.AddrPort) bool { return a == addrs[2] || a == addrs[5] })
+	assert.Equal(t, kept, got[maxRound+1], "a round removes its candidates")
+	assert.Equal(t, addrs, added, "the binding gets each new address")
 }
 
 // TestPathProbeDropped checks that a path that drops the probes, or the replies, never passes,

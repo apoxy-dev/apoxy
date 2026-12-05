@@ -578,3 +578,85 @@ func TestDialFailed(t *testing.T) {
 		})
 	}
 }
+
+// TestSendFrom checks the addresses that a pair gives the root: the path while direct, the round,
+// the peer-reflexive addresses and the addresses in a PSP test, each IP one time.
+func TestSendFrom(t *testing.T) {
+	ap, ip := netip.MustParseAddrPort, netip.MustParseAddr
+	cases := []struct {
+		name      string
+		st        pairState
+		round     []netip.AddrPort
+		reflexive []netip.AddrPort
+		passed    []netip.AddrPort
+		tests     []netip.AddrPort // The passed addresses whose PSP test runs.
+		want      []netip.Addr     // Nil for no message.
+	}{
+		{name: "no addresses"},
+		{
+			name: "a round with both IP versions", round: []netip.AddrPort{ap("[2001:db8::1]:9"), ap("192.0.2.1:9")},
+			want: []netip.Addr{ip("2001:db8::1"), ip("192.0.2.1")},
+		},
+		{
+			name:  "the path first, and each IP one time",
+			st:    pairState{open: true, direct: true, addr: ap("[::ffff:203.0.113.5]:40000")},
+			round: []netip.AddrPort{ap("203.0.113.5:9"), ap("192.0.2.1:9")}, reflexive: []netip.AddrPort{ap("198.51.100.7:5000"), ap("192.0.2.1:7")},
+			want: []netip.Addr{ip("203.0.113.5"), ip("192.0.2.1"), ip("198.51.100.7")},
+		},
+		{
+			name: "no path address when not direct", st: pairState{open: true, addr: ap("203.0.113.5:9")},
+			reflexive: []netip.AddrPort{ap("198.51.100.7:5000")}, want: []netip.Addr{ip("198.51.100.7")},
+		},
+		{name: "no unspecified address", round: []netip.AddrPort{ap("[::]:9"), ap("0.0.0.0:9")}},
+		{
+			name: "the address of a PSP test that the round does not have", round: []netip.AddrPort{ap("192.0.2.1:9")},
+			passed: []netip.AddrPort{ap("198.51.100.9:7"), ap("198.51.100.10:7")}, tests: []netip.AddrPort{ap("198.51.100.9:7")},
+			want: []netip.Addr{ip("192.0.2.1"), ip("198.51.100.9")},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			up := proc.NewMailbox(0)
+			p := newPair(&Agent{}, up, pairStart{})
+			p.st, p.peerAddrs, p.reflexive, p.order = tc.st, tc.round, tc.reflexive, tc.passed
+			for _, a := range tc.tests {
+				p.testing[a] = true
+			}
+			p.sendFrom()
+			p.sendFrom()
+			var got [][]netip.Addr
+			for _, m := range up.Take() {
+				got = append(got, m.(peerFrom).addrs)
+			}
+			if tc.want == nil {
+				assert.Empty(t, got)
+				return
+			}
+			assert.Equal(t, [][]netip.Addr{tc.want}, got)
+		})
+	}
+}
+
+// TestReflexiveWithdrawn follows a peer-reflexive address that the peer then puts in a round and
+// then removes from the next round. The root has the address until the last round does not have it.
+func TestReflexiveWithdrawn(t *testing.T) {
+	x, y := netip.MustParseAddrPort("198.51.100.7:5000"), netip.MustParseAddrPort("192.0.2.1:9")
+	up := proc.NewMailbox(0)
+	p := newPair(&Agent{}, up, pairStart{})
+	sent := func() [][]netip.Addr {
+		var got [][]netip.Addr
+		for _, m := range up.Take() {
+			got = append(got, m.(peerFrom).addrs)
+		}
+		return got
+	}
+	p.handle(discReflexive{addrs: []netip.AddrPort{x}})
+	assert.Equal(t, [][]netip.Addr{{x.Addr()}}, sent(), "learned")
+	// Discovery removes a candidate of the round from its peer-reflexive addresses.
+	p.peerAddrs = []netip.AddrPort{x}
+	p.handle(discReflexive{})
+	assert.Empty(t, sent(), "in the round")
+	p.peerAddrs = []netip.AddrPort{y}
+	p.sendFrom()
+	assert.Equal(t, [][]netip.Addr{{y.Addr()}}, sent(), "removed from the round")
+}

@@ -232,13 +232,25 @@ func fakeDriver(b *Binding, deliver func([]byte, int) bool) *driver {
 	return d
 }
 
-// laneRead gives a PSP packet to the read loop of the socket of lane: the demux for lane 0.
-func laneRead(b *Binding, lane int, pkt []byte) {
+// laneRead gives a PSP packet from the address from to the read loop of the socket of lane: the
+// demux for lane 0.
+func laneRead(b *Binding, lane int, pkt []byte, from net.Addr) {
 	if lane == 0 {
-		b.demux.Handle(pkt, nil)
+		b.demux.Handle(pkt, from)
 		return
 	}
-	b.receive(&b.lanes[lane], pkt, netip.AddrPort{})
+	b.receive(&b.lanes[lane], pkt, addrPortOf(from))
+}
+
+// peerUDP returns the address of a peer of the binding, as the source of the packets of a peer that
+// a test gives to the receive path. The peers of the tests have the loopback address.
+func peerUDP(b *Binding) net.Addr {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, p := range b.peers {
+		return net.UDPAddrFromAddrPort(p.Addr())
+	}
+	return nil
 }
 
 // laneEnd ends a read of the socket of lane.
@@ -290,7 +302,7 @@ func open(b *Binding, pkt []byte) []byte {
 	d := fakeDriver(b, c.deliver)
 	b.drv.Store(d)
 	defer b.drv.Store(nil)
-	b.demux.Handle(pkt, nil)
+	b.demux.Handle(pkt, peerUDP(b))
 	if len(c.got) == 0 {
 		return nil
 	}
@@ -487,4 +499,11 @@ func protoOf(a netip.Addr) tcpip.NetworkProtocolNumber {
 		return ipv4.ProtocolNumber
 	}
 	return ipv6.ProtocolNumber
+}
+
+// unknownSA returns a copy of the PSP packet pkt with an SPI that has no SA.
+func unknownSA(pkt []byte) []byte {
+	p := bytes.Clone(pkt)
+	p[4] ^= 0xff
+	return p
 }

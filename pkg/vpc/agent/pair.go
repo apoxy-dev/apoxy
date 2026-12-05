@@ -269,6 +269,11 @@ type pair struct {
 	reportedList []netip.Prefix // The last list that the root got.
 	observed     netip.AddrPort // The own address that the peer saw last.
 
+	// reflexive has the peer-reflexive addresses of discovery, from its last discReflexive.
+	// fromSent has the addresses of the last peerFrom.
+	reflexive []netip.AddrPort
+	fromSent  []netip.Addr
+
 	// The path manager: discovery and the check are child processes of the pair.
 	role    probeRole
 	disc    *discovery
@@ -496,6 +501,9 @@ func (p *pair) handle(m any) {
 		p.tested(m)
 	case discSeen:
 		p.seen(m.addr)
+	case discReflexive:
+		p.reflexive = m.addrs
+		p.sendFrom()
 	case discBFD:
 		if p.chk != nil {
 			p.chk.give(m.pkt)
@@ -1014,6 +1022,7 @@ func (p *pair) candsIn(m candsIn) {
 	}
 	m.reply <- nil
 	p.peerRound, p.peerAddrs = m.m.GetRound(), addrs
+	p.sendFrom()
 	if !inPrefixes(list, p.flow.peer) {
 		p.end(dp.PeerCloseCode_PEER_CLOSE_CODE_UNSPECIFIED, "peer list does not hold the channel address")
 		return
@@ -1035,6 +1044,38 @@ func (p *pair) status() {
 		p.sent = p.st
 		p.up.Send(pairStatus{p, p.st})
 	}
+	p.sendFrom()
+}
+
+// sendFrom gives the root the IP addresses that the peer sends from, when they changed: the path
+// while direct, the round, the peer-reflexive addresses and the addresses in a PSP test.
+func (p *pair) sendFrom() {
+	var ips []netip.Addr
+	add := func(a netip.AddrPort) {
+		if ip := a.Addr().Unmap(); ip.IsValid() && !ip.IsUnspecified() && !slices.Contains(ips, ip) {
+			ips = append(ips, ip)
+		}
+	}
+	if p.st.direct {
+		add(p.st.addr)
+	}
+	// The PSP test of a new path needs these addresses also when the pair is not direct.
+	for _, a := range p.peerAddrs {
+		add(a)
+	}
+	for _, a := range p.reflexive {
+		add(a)
+	}
+	// The address of a PSP test that runs stays until the test ends, also when a round removes it.
+	for _, a := range p.order {
+		if p.testing[a] {
+			add(a)
+		}
+	}
+	if !slices.Equal(ips, p.fromSent) {
+		p.fromSent = ips
+		p.up.Send(peerFrom{p, slices.Clone(ips)})
+	}
 }
 
 // startDiscovery starts the discovery of the direct paths of an open channel.
@@ -1047,7 +1088,9 @@ func (p *pair) startDiscovery() {
 		}
 		return b.SendVia(v, pkt, to)
 	}
-	d := newDiscovery(p.mb, p.role, discIO{sock: p.a.cfg.Transport, inner: inner, mtu: probeMTU(b)}, discTimes{})
+	peer := p.peer
+	from := func(a netip.AddrPort) { peer.AddFromAddr(a.Addr()) }
+	d := newDiscovery(p.mb, p.role, discIO{sock: p.a.cfg.Transport, inner: inner, mtu: probeMTU(b), from: from}, discTimes{})
 	p.disc = d
 	p.ref.disc.Store(d)
 	go d.run(&p.a.probes)

@@ -369,9 +369,9 @@ func TestPipeSetReuse(t *testing.T) {
 		read func()
 	}{
 		{"relay session", func() { b.l.HandleData(dataFrame(pkt)); b.l.BatchEnd() }},
-		{"agent socket", func() { b.b.demux.Handle(seal(a, pkt)[addrLen:], nil); b.b.demux.BatchEnd() }},
+		{"agent socket", func() { b.b.demux.Handle(seal(a, pkt)[addrLen:], peerUDP(b.b)); b.b.demux.BatchEnd() }},
 		{"other relay session", func() { l2.HandleData(dataFrame(pkt)); l2.BatchEnd() }},
-		{"agent socket again", func() { b.b.demux.Handle(seal(a, pkt)[addrLen:], nil); b.b.demux.BatchEnd() }},
+		{"agent socket again", func() { b.b.demux.Handle(seal(a, pkt)[addrLen:], peerUDP(b.b)); b.b.demux.BatchEnd() }},
 	}
 	for i, rd := range reads {
 		rd.read()
@@ -393,7 +393,7 @@ func TestCloseCountsReads(t *testing.T) {
 		for i := range pkts {
 			f := seal(a, packet(a.v4, b.v4, 17, uint16(1+i), 2, 100))
 			require.NotNil(t, f)
-			laneRead(b.b, lane, f[addrLen:])
+			laneRead(b.b, lane, f[addrLen:], peerUDP(b.b))
 		}
 	}
 	for _, k := range rxKinds {
@@ -431,7 +431,7 @@ func TestCloseCountsReads(t *testing.T) {
 				assert.Equal(t, Stats{}, nb.Stats(), "the new binding counts no packet of the old read")
 
 				pkt := packet(a.v4, b.v4, 17, 9, 2, 100)
-				b.b.demux.Handle(seal(a, pkt)[addrLen:], nil)
+				b.b.demux.Handle(seal(a, pkt)[addrLen:], peerUDP(nb))
 				b.b.demux.BatchEnd()
 				require.Eventually(t, func() bool { return nb.Stats() == Stats{RxPackets: 1} }, 5*time.Second,
 					time.Millisecond, "stats %+v", nb.Stats())

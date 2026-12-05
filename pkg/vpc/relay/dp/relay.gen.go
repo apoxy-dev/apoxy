@@ -82,6 +82,7 @@ const (
 	ReasonQUICFull        uint8 = 20
 	ReasonWorkerFull      uint8 = 21
 	ReasonWorkerAllowance uint8 = 22
+	ReasonAuth            uint8 = 23
 )
 
 // counterSizes has the size of each counter.
@@ -1229,8 +1230,8 @@ type pass struct {
 // PspSa is the extern PspSa of relay.p4, with the methods that the pipeline calls. The runtime
 // implements it on *part.
 type PspSa interface {
-	// Open is the first half of keys.open, in parse: 0 and one open op, or a drop reason.
-	Open(pkt *packet, spi uint32, m *meta) uint8
+	// Open is the first half of keys.open, in parse: a drop reason, or 0 and at most one open op.
+	Open(pkt *packet, spi uint32, from netip.AddrPort, m *meta) uint8
 	// Opened is the second half of keys.open, in apply in RX order, after the AEAD.
 	Opened(pkt *packet, m *meta) uint8
 	Count(pkt *packet, spi uint32)
@@ -1393,7 +1394,7 @@ pEnd:
 		return
 	}
 	if pkt.h.psp.valid {
-		pkt.open = x.Open(pkt, pkt.h.psp.spi, &pkt.m)
+		pkt.open = x.Open(pkt, pkt.h.psp.spi, pkt.m.from, &pkt.m)
 		pkt.at = atOpen
 		return
 	}

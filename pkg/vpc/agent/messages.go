@@ -198,6 +198,11 @@ type (
 		p    *pair
 		list []netip.Prefix
 	}
+	// peerFrom is the newest IP addresses that the peer sends from, after pairOpen.
+	peerFrom struct {
+		p     *pair
+		addrs []netip.Addr
+	}
 	// pairStatus is the newest state of the pair for Status.
 	pairStatus struct {
 		p  *pair

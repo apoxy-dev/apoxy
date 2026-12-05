@@ -1232,7 +1232,8 @@ func TestRxWindowWrite(t *testing.T) {
 	}
 }
 
-// TestRxCount checks that open moves seq and that check_in counts a packet only after the meters.
+// TestRxCount checks that open moves seq and that check_in counts a packet only after the meters. A
+// packet from another source or session drops before the AEAD and does not move seq.
 func TestRxCount(t *testing.T) {
 	red := &p4.MeterConfig{Cir: 1, Cburst: 64, Pir: 1, Pburst: 64}
 	cases := []struct {
@@ -1241,25 +1242,39 @@ func TestRxCount(t *testing.T) {
 		from  netip.AddrPort
 		dst   string
 		drop  uint8
-		rx    [2]uint64 // packets, seq
+		zero  bool        // The drop counts at reason 0.
+		rx    [2]uint64   // packets, seq
+		opens int64       // The AEAD opens.
+		v     psp.Version // The PSP version of the packet, when not 0.
 	}{
-		{name: "pass", from: addrA1, dst: "100.64.2.5", rx: [2]uint64{1, 3}},
-		{name: "a drop after check_in counts", from: addrA1, dst: "100.64.4.5", drop: dp.ReasonNoTarget, rx: [2]uint64{1, 3}},
-		{name: "unknown_source", from: netip.MustParseAddrPort("192.0.2.99:4000"), dst: "100.64.2.5", drop: dp.ReasonUnknownSource, rx: [2]uint64{0, 3}},
-		{name: "lane meter", extra: []*p4.Update{meterUpdate(dp.MeterLane, 4, red)}, from: addrA1, dst: "100.64.2.5", drop: dp.ReasonMeter, rx: [2]uint64{0, 3}},
-		{name: "port meter", extra: []*p4.Update{meterUpdate(dp.MeterPort, 1, red)}, from: addrA1, dst: "100.64.2.5", drop: dp.ReasonMeter, rx: [2]uint64{0, 3}},
-		{name: "old_session", extra: []*p4.Update{remove(dp.PortsKey{Port: 1}.Entry(nil))}, from: addrA1, dst: "100.64.2.5", drop: dp.ReasonOldSession, rx: [2]uint64{0, 3}},
+		{name: "pass", from: addrA1, dst: "100.64.2.5", rx: [2]uint64{1, 3}, opens: 1},
+		{name: "a drop after check_in counts", from: addrA1, dst: "100.64.4.5", drop: dp.ReasonNoTarget, rx: [2]uint64{1, 3}, opens: 1},
+		{name: "unknown_source", from: netip.MustParseAddrPort("192.0.2.99:4000"), dst: "100.64.2.5", drop: dp.ReasonUnknownSource},
+		{name: "unknown_source and a wrong version", from: netip.MustParseAddrPort("192.0.2.99:4000"), dst: "100.64.2.5", v: psp.AESGCM256, drop: dp.ReasonUnknownSource},
+		{name: "a wrong version", from: addrA1, dst: "100.64.2.5", v: psp.AESGCM256, drop: dp.ReasonOpen},
+		{name: "lane meter", extra: []*p4.Update{meterUpdate(dp.MeterLane, 4, red)}, from: addrA1, dst: "100.64.2.5", drop: dp.ReasonMeter, rx: [2]uint64{0, 3}, opens: 1},
+		{name: "port meter", extra: []*p4.Update{meterUpdate(dp.MeterPort, 1, red)}, from: addrA1, dst: "100.64.2.5", drop: dp.ReasonMeter, rx: [2]uint64{0, 3}, opens: 1},
+		{name: "old_session", extra: []*p4.Update{remove(dp.PortsKey{Port: 1}.Entry(nil))}, from: addrA1, dst: "100.64.2.5", drop: dp.ReasonOldSession},
+		{name: "the drop action of the port", extra: []*p4.Update{modify(dp.PortsKey{Port: 1}.Entry(dp.DropAction{Reason: 31}))}, from: addrA1, dst: "100.64.2.5", drop: 31},
+		{name: "the drop action of the port with reason 0", extra: []*p4.Update{modify(dp.PortsKey{Port: 1}.Entry(dp.DropAction{}))}, from: addrA1, dst: "100.64.2.5", zero: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newRelay(t, tc.extra...)
-			r.receive(tc.from, seal(spiA1In, vniA, 3, ipv4("100.64.1.5", tc.dst, 100)))
+			c := &countingAEAD{}
+			r := newRelayAEAD(t, c, tc.extra...)
+			pkt := seal(spiA1In, vniA, 3, ipv4("100.64.1.5", tc.dst, 100))
+			if tc.v != 0 {
+				h := psp.Header{NextHdr: psp.NextHdrV4, Version: tc.v, SPI: spiA1In, IV: 3, VNI: vniA, Flags: psp.FlagSeq, Seq: 3}
+				pkt = sealWith(t, h, ipv4("100.64.1.5", tc.dst, 100))
+			}
+			r.receive(tc.from, pkt)
 			want := map[int64]int64{}
-			if tc.drop != 0 {
+			if tc.drop != 0 || tc.zero {
 				want[int64(tc.drop)] = 1
 			}
 			assert.Equal(t, want, counts(t, r, dp.CounterDrops))
 			assert.Equal(t, tc.rx, readRx(t, r)[spiA1In])
+			assert.Equal(t, tc.opens, c.opens.Load(), "AEAD opens")
 		})
 	}
 }

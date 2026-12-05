@@ -9,9 +9,9 @@ const bit<8> R_NO_CONTEXT = 2;
 const bit<8> R_SOURCE = 3;
 // The Go demux before the pipeline counts its drops at R_DEMUX.
 const bit<8> R_DEMUX = 4;
-// open_psp: no RX keys entry of the SPI, or its end time passed.
+// open_psp: no RX keys entry of the SPI, or its end time passed. The handoff: no worker of the SPI.
 const bit<8> R_UNKNOWN_SPI = 5;
-// check_in: PSP not from addr, prev or a lane.
+// open_psp (before the AEAD) and check_in: PSP not from addr, prev or a lane.
 const bit<8> R_UNKNOWN_SOURCE = 6;
 // check_in: a lane or port meter is red; toRoot: the punt meter is red.
 const bit<8> R_METER = 7;
@@ -27,9 +27,10 @@ const bit<8> R_DATAGRAM_FULL = 14;
 const bit<8> R_NO_NEIGHBOR = 15;
 // The root's callback did not take a PacketIn.
 const bit<8> R_PUNT_FULL = 16;
-// The parser: not a keepalive, a probe, a PSP packet or a data frame, or no IP packet in it.
+// The parser, and the handoff for a packet with no worker: not a keepalive, a probe, a PSP packet or
+// a data frame, or no IP packet in it.
 const bit<8> R_MALFORMED = 17;
-// open_psp: the packet did not authenticate, had no sequence number or was a replay.
+// open_psp: the packet had no sequence number, another version or Next Header, or was a replay.
 const bit<8> R_OPEN = 18;
 // The packet I/O of the interface: the TX ring of the interface is full.
 const bit<8> R_TX_FULL = 19;
@@ -39,6 +40,8 @@ const bit<8> R_QUIC_FULL = 20;
 const bit<8> R_WORKER_FULL = 21;
 // The handoff of the interface: the RX queue of the packet has its frame allowance at the workers.
 const bit<8> R_WORKER_ALLOWANCE = 22;
+// open_psp: the packet did not authenticate.
+const bit<8> R_AUTH = 23;
 
 // CPU_PORT is the v1model port that connects the control plane (the Go code above the pipeline)
 // to the pipeline. A DATAGRAM in comes from it.
@@ -195,11 +198,9 @@ extern bit<8> datagram_out(in bit<64> port, in bit<24> vni);
 // for an RX entry it also gives the packet count and the highest accepted sequence number.
 extern PspSa {
     PspSa(bit<32> size);
-    // Opens in place by SPI and moves seq. Sets m.port, m.sa_session, m.spi, m.lane (RX keys entry)
-    // and m.vni (packet). It does not count the packet. It gives 0, R_UNKNOWN_SPI (no RX entry, or
-    // the end time of the entry passed: the time is read once per batch) or R_OPEN (the version, no
-    // sequence number, the AEAD, Next Header or the replay window).
-    bit<8> open(in bit<32> spi);
+    // Opens in place by SPI, moves seq and sets m.port, m.sa_session, m.spi, m.lane and m.vni. It
+    // gives 0 or a drop reason; 0 with no AEAD for a port with the drop action, which ports drops.
+    bit<8> open(in bit<32> spi, in bit<144> from);
     // Counts a packet in the RX keys entry of spi. check_in calls it after the meters pass, so
     // seq minus packets includes the meter drops (as today's reportRx).
     void count(in bit<32> spi);
@@ -396,7 +397,7 @@ control Relay(inout headers_t h,
         } else if (m.punt) {
             to_root(KIND_PUNT);
         } else if (h.psp.isValid()) {
-            r = keys.open(h.psp.spi);
+            r = keys.open(h.psp.spi, m.from);
         }
         if (r != 0) {
             drop(r);
