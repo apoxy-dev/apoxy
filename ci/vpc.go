@@ -26,6 +26,25 @@ var vpcNoRootTests = map[string]string{"./pkg/vpc/transport/psp": "TestSockBufs"
 // skipRe finds the names of the tests that skipped in the verbose output of go test.
 var skipRe = regexp.MustCompile(`(?m)^\s*--- SKIP: (\S+)`)
 
+// vpcAllowedSkips are the tests, and their subtests, that may skip, with the reason.
+var vpcAllowedSkips = map[string]string{
+	"TestRoamNetns": "the kernel of the Blacksmith runner has no netem qdisc",
+}
+
+// allowedSkip reports whether the test name or a test that holds it is in vpcAllowedSkips.
+func allowedSkip(name string) bool {
+	for {
+		if _, ok := vpcAllowedSkips[name]; ok {
+			return true
+		}
+		i := strings.LastIndex(name, "/")
+		if i < 0 {
+			return false
+		}
+		name = name[:i]
+	}
+}
+
 // TestVpc runs the tests of the VPC packages that need no root, with the race detector and
 // BoringSSL. TestVpcPrivileged runs the other VPC packages.
 func (m *ApoxyCli) TestVpc(ctx context.Context, src *dagger.Directory) (string, error) {
@@ -93,7 +112,9 @@ func (m *ApoxyCli) testVpc(ctx context.Context, src *dagger.Directory, privilege
 	// Each lane gives its tests the rights that they need, so a skip is a test that did not run.
 	var skipped []string
 	for _, m := range skipRe.FindAllStringSubmatch(all.String(), -1) {
-		skipped = append(skipped, m[1])
+		if !allowedSkip(m[1]) {
+			skipped = append(skipped, m[1])
+		}
 	}
 	if len(skipped) > 0 {
 		return all.String(), fmt.Errorf("tests skipped: %s", strings.Join(skipped, ", "))

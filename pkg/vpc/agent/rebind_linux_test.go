@@ -5,6 +5,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
@@ -53,6 +54,9 @@ func TestRoamNetns(t *testing.T) {
 				}
 				t.Logf("%s", out)
 				require.NoError(t, err)
+				if bytes.Contains(out, []byte("--- SKIP: "+t.Name())) {
+					t.Skip("the test skipped in the new namespace")
+				}
 				return
 			}
 			roam(t, tc.noRoute)
@@ -158,5 +162,9 @@ func delay(t *testing.T, nl *netlink.Handle, name string, d time.Duration) {
 		netlink.QdiscAttrs{LinkIndex: link.Attrs().Index, Handle: netlink.MakeHandle(1, 0), Parent: netlink.HANDLE_ROOT},
 		netlink.NetemQdiscAttrs{Latency: uint32(d.Microseconds())},
 	)
-	require.NoError(t, nl.QdiscAdd(q))
+	err = nl.QdiscAdd(q)
+	if errors.Is(err, syscall.ENOENT) {
+		t.Skipf("the kernel has no netem qdisc: %v", err)
+	}
+	require.NoError(t, err)
 }
