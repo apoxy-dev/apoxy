@@ -415,7 +415,10 @@ func (k *keyEngine) tick(ctx context.Context, clock func() time.Time) keyTick {
 	entries, rerr := readKeys(ctx, k.t)
 	now := clock()
 	if rerr != nil {
-		slog.Warn("Failed to read keys entries", "error", rerr)
+		keyTickFailures.WithLabelValues(tickRead).Inc()
+		if ok, unlogged := tickFailures.take(tickRead, now); ok {
+			slog.Warn("Failed to read keys entries", "error", rerr, "unlogged", unlogged)
+		}
 		entries = nil
 	}
 	have := make(map[keyID]*dpv1.PspSaEntry, len(entries))
@@ -439,7 +442,10 @@ func (k *keyEngine) tick(ctx context.Context, clock func() time.Time) keyTick {
 		v.packets += se.GetPackets()
 	}
 	if _, err := k.recv.Tick(now); err != nil {
-		slog.Warn("Failed to rekey relay SAs", "error", err)
+		keyTickFailures.WithLabelValues(tickRekey).Inc()
+		if ok, unlogged := tickFailures.take(tickRekey, now); ok {
+			slog.Warn("Failed to rekey relay SAs", "error", err, "unlogged", unlogged)
+		}
 	}
 	var lane0 []uint64
 	for port, pk := range k.ports {
@@ -473,7 +479,10 @@ func (k *keyEngine) tick(ctx context.Context, clock func() time.Time) keyTick {
 	}
 	var err error
 	if kt.events, err = compare(want, have); err != nil {
-		slog.Warn("Failed to write keys entries", "error", err)
+		keyTickFailures.WithLabelValues(tickWrite).Inc()
+		if ok, unlogged := tickFailures.take(tickWrite, now); ok {
+			slog.Warn("Failed to write keys entries", "error", err, "unlogged", unlogged)
+		}
 	}
 	return kt
 }

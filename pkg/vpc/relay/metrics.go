@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"github.com/apoxy-dev/apoxy/pkg/vpc/relay/dp"
+	"github.com/apoxy-dev/apoxy/pkg/vpc/rpc"
 	dpv1 "github.com/apoxy-dev/apoxy/proto/vpc/datapath/v1"
 )
 
@@ -33,14 +34,70 @@ var (
 		Help: "Open agent connections that changed from QUIC mode to PSP mode.",
 	})
 	connectSeconds = prometheus.NewHistogramVec(prometheus.HistogramOpts{
-		Name:    "apoxy_vpc_relay_connect_seconds",
-		Help:    "Time to connect: from the start of the dial to the first Config, as the agent reports it.",
-		Buckets: []float64{0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10},
+		Name: "apoxy_vpc_relay_connect_seconds",
+		Help: "Time to connect: from the start of the dial to the first Config, as the agent reports it.",
+		// The bucket at 2 s is the connect target, so that an alert can read the part of the
+		// connects at or below the target with no estimate in a bucket.
+		Buckets: []float64{0.05, 0.1, 0.25, 0.5, 1, 2, 2.5, 5, 10},
 	}, []string{"mode"})
+	refusedHandshakes = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "apoxy_vpc_relay_refused_handshakes_total",
+		Help: "Agent TLS handshakes that the relay refused because the agent cert failed the check, by reason.",
+	}, []string{"reason"})
+	keyCallFailures = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "apoxy_vpc_relay_key_call_failures_total",
+		Help: "Key calls that failed, by call and status code: Rekey calls of agents to the relay (rekey), and TrunkKeys calls of the relay to a mesh member (trunk_keys).",
+	}, []string{"call", "code"})
+	rekeyRefusals = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "apoxy_vpc_relay_rekey_refusals_total",
+		Help: "SPIs of key changes that the receiver refused because it holds an SA with that SPI: agent SPIs that the relay refused in Rekey calls (rekey), and relay SPIs that a mesh member refused in TrunkKeys calls (trunk_keys).",
+	}, []string{"call"})
+	keyTickFailures = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "apoxy_vpc_relay_key_tick_failures_total",
+		Help: "Failed steps of the key tick: the Read of the keys entries (read), the rekey of the relay SAs (rekey), and a change of the keys entries that the tick did not write (write).",
+	}, []string{"step"})
+)
+
+// These constants are the call labels of the key call metrics and the step labels of the key tick
+// metric.
+const (
+	rekeyCall     = "rekey"
+	trunkKeysCall = "trunk_keys"
+
+	tickRead  = "read"
+	tickRekey = "rekey"
+	tickWrite = "write"
 )
 
 func init() {
-	metrics.Registry.MustRegister(sessionsTotal, sessionVersions, modeChanges, connectSeconds)
+	metrics.Registry.MustRegister(sessionsTotal, sessionVersions, modeChanges, connectSeconds,
+		refusedHandshakes, keyCallFailures, rekeyRefusals, keyTickFailures)
+	// Each series starts at 0, so that a rate also shows the first event.
+	for _, reason := range refusalReasons {
+		refusedHandshakes.WithLabelValues(reason)
+	}
+	for _, call := range []string{rekeyCall, trunkKeysCall} {
+		rekeyRefusals.WithLabelValues(call)
+		for code := rpc.Canceled; code <= rpc.Unauthenticated; code++ {
+			keyCallFailures.WithLabelValues(call, code.String())
+		}
+	}
+	for _, step := range []string{tickRead, tickRekey, tickWrite} {
+		keyTickFailures.WithLabelValues(step)
+	}
+}
+
+// keyCallFailed counts a key call that failed with err, and returns the status code label of err.
+// The other relay of a TrunkKeys call sends the code, so a code that is not a defined error code
+// counts as Unknown: a peer cannot add label values.
+func keyCallFailed(call string, err error) string {
+	code := rpc.CodeOf(err)
+	if code == rpc.OK || code > rpc.Unauthenticated {
+		code = rpc.Unknown
+	}
+	label := code.String()
+	keyCallFailures.WithLabelValues(call, label).Inc()
+	return label
 }
 
 const (

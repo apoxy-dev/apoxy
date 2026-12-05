@@ -856,6 +856,10 @@ func (m *mProc) call(req keys.Request) {
 // keysCalled takes the answer of the member to a key change. The member refuses an SPI that it
 // holds from another receiver, and gets a new SA for it.
 func (m *mProc) keysCalled(e keysCalled) {
+	// Each failed call counts, also a call whose session ended or changed while it ran.
+	if e.err != nil {
+		keyCallFailed(trunkKeysCall, e.err)
+	}
 	if m.kst == kCalling {
 		m.kst = kIdle
 	}
@@ -872,6 +876,7 @@ func (m *mProc) keysCalled(e keysCalled) {
 		return
 	}
 	if len(e.refused) > 0 {
+		rekeyRefusals.WithLabelValues(trunkKeysCall).Add(float64(len(e.refused)))
 		if m.tries++; m.tries > maxClashes {
 			m.keysFailed(errors.New("member refused the SPIs of each offer"))
 			return

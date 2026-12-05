@@ -241,9 +241,15 @@ func (srv *Server) Detach(ctx context.Context, in *dpv1.DetachRequest) (*emptypb
 func (srv *Server) Rekey(ctx context.Context, in *dpv1.KeysRequest) (*dpv1.KeysResponse, error) {
 	out, err := call(ctx, callRekey, in, "Rekey needs a Session call")
 	if err != nil {
+		code := keyCallFailed(rekeyCall, err)
+		if ok, unlogged := rekeyFailures.take(code, time.Now()); ok {
+			slog.Warn("Failed to apply the key change of an agent", "code", code, "error", err, "unlogged", unlogged)
+		}
 		return nil, err
 	}
-	return out.(*dpv1.KeysResponse), nil
+	res := out.(*dpv1.KeysResponse)
+	rekeyRefusals.WithLabelValues(rekeyCall).Add(float64(len(res.GetRefusedSpis())))
+	return res, nil
 }
 
 // RegisterLanes sets the lane ports of the connection.

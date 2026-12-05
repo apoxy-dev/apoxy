@@ -796,7 +796,10 @@ func (r *Router) tick(now time.Time) {
 	for _, b := range kt.events {
 		r.addTables(b, true, func(err error) {
 			if err != nil {
-				slog.Warn("Failed to write keys entries", "error", err)
+				keyTickFailures.WithLabelValues(tickWrite).Inc()
+				if ok, unlogged := tickFailures.take(tickWrite, time.Now()); ok {
+					slog.Warn("Failed to write keys entries", "error", err, "unlogged", unlogged)
+				}
 			}
 		})
 	}
