@@ -134,6 +134,9 @@ type root struct {
 	cbEnding  bool
 	seq, done uint64
 	events    []eventMsg
+	// replies are the answers to the public calls of the step. The root sends them
+	// after it publishes the state that all messages of the step made.
+	replies []func()
 }
 
 // Run keeps Config.Sessions relay sessions, each on its own relay, until ctx
@@ -340,12 +343,17 @@ func (r *root) shutdown() {
 		r.endPair(rec, endMsg{})
 	}
 	r.endSessions()
+	// The calls that wait get their replies now, so a callback that waits for one does not stop the end.
 	for spec, q := range r.attaches {
-		q.reply <- attachReply{err: errNoRelay}
+		// The Attach fails, so the next Run does not attach its spec.
+		if r.specs[spec.Name] == spec {
+			delete(r.specs, spec.Name)
+		}
+		r.reply(func() { q.reply <- attachReply{err: errNoRelay} })
 		delete(r.attaches, spec)
 	}
 	for _, q := range r.detaches {
-		q.reply <- nil
+		r.reply(func() { q.reply <- nil })
 	}
 	r.detaches = nil
 }
@@ -967,14 +975,23 @@ func (r *root) queue(fn func()) {
 	r.events = append(r.events, eventMsg{r.seq, fn})
 }
 
-// flush publishes the snapshot, then gives the queued callbacks to the
-// callbacks process, so that a callback reads the state of its event.
+// flush publishes the state after all messages of the step, then sends their replies and gives
+// the queued callbacks to the callbacks process.
 func (r *root) flush() {
 	r.publish(true)
+	for _, send := range r.replies {
+		send()
+	}
+	r.replies = nil
 	for _, e := range r.events {
 		r.cb.Send(e)
 	}
 	r.events = nil
+}
+
+// reply queues send, which answers a public call. flush runs it.
+func (r *root) reply(send func()) {
+	r.replies = append(r.replies, send)
 }
 
 // callbackDone answers the waits for callbacks that returned.

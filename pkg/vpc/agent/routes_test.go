@@ -10,7 +10,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -206,8 +205,8 @@ func TestExportedRoutes(t *testing.T) {
 	assert.True(t, takes("fd97::1"), "the route of Config stays")
 }
 
-// TestExportedSync checks that the root handlers give the binding the routes of the live sessions
-// before they return: at the reply of an Attach with no OnAttachment, and at the end of a session.
+// TestExportedSync checks that the root handlers give the binding the routes of the live sessions.
+// The routes change before the reply of an Attach with no OnAttachment, and at the end of a session.
 func TestExportedSync(t *testing.T) {
 	shared, only1, extra := netip.MustParsePrefix("fd97::/64"), netip.MustParsePrefix("fd96::/64"), netip.MustParsePrefix("fd98::/64")
 	b := testBinding(t)
@@ -227,21 +226,15 @@ func TestExportedSync(t *testing.T) {
 	spec := &AttachmentSpec{Name: "a-2"}
 	r.specs[spec.Name] = spec
 	h1.pending[spec.Name], h2.pending[spec.Name] = spec, spec
-	synctest.Test(t, func(t *testing.T) {
-		q := &attachReq{spec: spec, reply: make(chan attachReply), wait: map[*session]bool{h1.s: true},
-			rank: map[*session]uint32{}, ok: map[*session]Attachment{}}
-		r.attaches[spec] = q
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			r.attached(attachedX{s: h1.s, spec: spec, exported: []netip.Prefix{extra}})
-		}()
-		// The handler waits on the send of the reply.
-		synctest.Wait()
-		assert.True(t, takes(extra), "the route of the attachment at the reply")
-		require.NoError(t, (<-q.reply).err)
-		<-done
-	})
+	q := &attachReq{spec: spec, reply: make(chan attachReply, 1), wait: map[*session]bool{h1.s: true},
+		rank: map[*session]uint32{}, ok: map[*session]Attachment{}}
+	r.attaches[spec] = q
+	r.attached(attachedX{s: h1.s, spec: spec, exported: []netip.Prefix{extra}})
+	// The root sends the reply after the handler, at the flush of the step.
+	assert.True(t, takes(extra), "the route of the attachment before the reply")
+	require.Len(t, r.replies, 1)
+	r.replies[0]()
+	require.NoError(t, (<-q.reply).err)
 
 	// At the end of Run, the root does not dial again after a session ends.
 	r.ending = true

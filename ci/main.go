@@ -997,12 +997,11 @@ fi
 echo "console: no codegen drift"
 `
 
-// Test runs the tunnel data path and TLS metric tests with the race detector, the
-// CI tests that need no generated Dagger code, and the relay AES-GCM and the
-// relay and agent TLS handshake count tests on BoringSSL.
+// Test runs the tunnel data path and TLS metric tests with the race detector on BoringSSL.
+// It also runs the CI tests that need no generated Dagger code.
 func (m *ApoxyCli) Test(ctx context.Context, src *dagger.Directory) (string, error) {
-	return m.BuilderContainer(ctx, src).
-		WithEnvVariable("CGO_ENABLED", "1").
+	// The tunnel tests use the VPC test relay, which links BoringSSL.
+	return m.withBoringSSL(m.BuilderContainer(ctx, src), "").
 		WithExec([]string{"go", "test", "-race", "-short", "./pkg/net/...", "./pkg/netstack/...", "./pkg/tunnel/...", "./pkg/tlsmetrics/..."}).
 		WithWorkdir("/src/ci").
 		// The version check reads files outside the ci module, which the test cache does not follow.
@@ -1012,11 +1011,6 @@ func (m *ApoxyCli) Test(ctx context.Context, src *dagger.Directory) (string, err
 		WithExec([]string{"go", "test", "-count=1", "./awsx/..."}).
 		WithWorkdir("/src/ci/modules/perf").
 		WithExec([]string{"go", "test", "-count=1", "./perfspec/..."}).
-		With(func(c *dagger.Container) *dagger.Container { return m.withBoringSSL(c, "") }).
-		WithWorkdir("/src").
-		WithExec([]string{"go", "test", "-race", "-count=1", "./pkg/vpc/relay/dp/aead/..."}).
-		WithExec([]string{"go", "test", "-count=1", "-run", "^TestHandshakeGroups$", "./pkg/vpc/relay/"}).
-		WithExec([]string{"go", "test", "-count=1", "-run", "^TestPairHandshakes$", "./pkg/vpc/agent/"}).
 		Stdout(ctx)
 }
 

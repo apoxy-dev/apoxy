@@ -85,7 +85,10 @@ func TestAttachPrefixLimit(t *testing.T) {
 			require.Equal(t, rpc.InvalidArgument, rpc.CodeOf(err), "error %v", err)
 			assert.ErrorContains(t, err, fmt.Sprintf("attachment has %d addresses and routes, and a relay with a mesh takes at most %d", limit+1, limit))
 			assert.Len(t, a.a.Attachments(), 1, "the agent keeps no attachment that the relay refused")
-			assert.Equal(t, 1, w.addrs.LiveOf(a.ids.Current().ID.String()), "only the base attachment keeps its addresses")
+			// The error reply can arrive before the relay frees the addresses.
+			id := a.ids.Current().ID.String()
+			assert.Eventually(t, func() bool { return w.addrs.LiveOf(id) == 1 }, 2*time.Second, 10*time.Millisecond,
+				"only the base attachment keeps its addresses")
 			// The session stays, and takes an attachment that fits.
 			spec.Routes = spec.Routes[:1]
 			_, err = a.a.Attach(ctx, spec)

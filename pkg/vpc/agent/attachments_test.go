@@ -415,3 +415,64 @@ func TestExtraAttachments(t *testing.T) {
 		})
 	}
 }
+
+// TestRootReplies checks that the root answers the public calls after it publishes the snapshot.
+// The shutdown answers an Attach and a Detach at once, also while their sessions and callbacks run.
+func TestRootReplies(t *testing.T) {
+	newRoot := func() *root {
+		return &root{a: New(Config{}), cancel: func() {}, specs: map[string]*AttachmentSpec{},
+			attaches: map[*AttachmentSpec]*attachReq{}}
+	}
+	listed := func(r *root, name string) bool {
+		return slices.ContainsFunc(r.a.Attachments(), func(at Attachment) bool { return at.Name == name })
+	}
+
+	t.Run("a reply comes after the snapshot of its step", func(t *testing.T) {
+		r := newRoot()
+		r.flush()
+		// In one step the root takes the spec a-2, and refuses a second Attach of a-2.
+		r.specs["a-2"] = &AttachmentSpec{Name: "a-2"}
+		var published bool
+		r.reply(func() { published = listed(r, "a-2") })
+		reply := make(chan attachReply, 1)
+		r.attachRequest(attachReqMsg{&AttachmentSpec{Name: "a-2"}, context.Background(), reply})
+		require.Empty(t, reply, "the handler sent the reply")
+		r.flush()
+		require.Len(t, reply, 1, "no reply after the flush")
+		require.ErrorIs(t, (<-reply).err, ErrAttachmentExists)
+		assert.True(t, published, "the replies came before the snapshot of the step")
+	})
+
+	t.Run("an Attach that waits at the shutdown", func(t *testing.T) {
+		r := newRoot()
+		spec := &AttachmentSpec{Name: "a-2"}
+		r.specs[spec.Name] = spec
+		// A session has not answered the Attach yet.
+		q := &attachReq{spec: spec, reply: make(chan attachReply, 1), wait: map[*session]bool{{}: true}}
+		r.attaches[spec] = q
+		r.flush()
+		require.True(t, listed(r, "a-2"))
+		r.shutdown()
+		require.Empty(t, q.reply, "the shutdown sent the reply before the snapshot")
+		var gone bool
+		r.reply(func() { gone = !listed(r, "a-2") })
+		r.flush()
+		require.Len(t, q.reply, 1, "no reply after the flush")
+		require.ErrorIs(t, (<-q.reply).err, errNoRelay)
+		assert.True(t, gone, "the snapshot at the reply has the spec of the failed Attach")
+	})
+
+	t.Run("a Detach that waits at the shutdown", func(t *testing.T) {
+		r := newRoot()
+		// A session has not detached yet, and the OnDetach of the Detach has not returned.
+		r.seq = 1
+		q := &detachReq{spec: &AttachmentSpec{Name: "a-2"}, reply: make(chan error, 1),
+			wait: map[*session]bool{{}: true}, lastSeq: 1}
+		r.detaches = []*detachReq{q}
+		r.shutdown()
+		require.Empty(t, q.reply, "the shutdown sent the reply before the snapshot")
+		r.flush()
+		require.Len(t, q.reply, 1, "no reply after the flush")
+		require.NoError(t, <-q.reply)
+	})
+}

@@ -197,16 +197,16 @@ type detachReq struct {
 func (r *root) attachRequest(m attachReqMsg) {
 	name := m.spec.Name
 	if r.ending {
-		m.reply <- attachReply{err: errNoRelay}
+		r.reply(func() { m.reply <- attachReply{err: errNoRelay} })
 		return
 	}
 	if name == r.a.cfg.Name || r.specs[name] != nil {
-		m.reply <- attachReply{err: fmt.Errorf("%w: %s", ErrAttachmentExists, name)}
+		r.reply(func() { m.reply <- attachReply{err: fmt.Errorf("%w: %s", ErrAttachmentExists, name)} })
 		return
 	}
 	hs := r.attachedHomes()
 	if len(hs) == 0 {
-		m.reply <- attachReply{err: errNoRelay}
+		r.reply(func() { m.reply <- attachReply{err: errNoRelay} })
 		return
 	}
 	r.specs[name] = m.spec
@@ -232,16 +232,16 @@ func (r *root) cancelRequest(m cancelReqMsg) {
 
 func (r *root) detachRequest(m detachReqMsg) {
 	if r.ending {
-		m.reply <- errNoRelay
+		r.reply(func() { m.reply <- errNoRelay })
 		return
 	}
 	spec := r.specs[m.name]
 	switch {
 	case m.name == r.a.cfg.Name:
-		m.reply <- ErrBaseAttachment
+		r.reply(func() { m.reply <- ErrBaseAttachment })
 		return
 	case spec == nil:
-		m.reply <- fmt.Errorf("%w: %s", ErrNoAttachment, m.name)
+		r.reply(func() { m.reply <- fmt.Errorf("%w: %s", ErrNoAttachment, m.name) })
 		return
 	}
 	if q := r.attaches[spec]; q != nil {
@@ -347,8 +347,8 @@ func (q *attachReq) sessEnded(s *session) {
 	delete(q.rolling, s)
 }
 
-// attachProgress replies to q when each session answered and the callbacks of
-// q ran: the attachment on the lowest rank, or the errors after the rollback.
+// attachProgress queues the reply to the request for the next flush when each session answered
+// and the callbacks of the request ran: the attachment on the lowest rank, or the errors.
 func (r *root) attachProgress(q *attachReq) {
 	if r.attaches[q.spec] != q || len(q.wait) > 0 {
 		return
@@ -363,22 +363,24 @@ func (r *root) attachProgress(q *attachReq) {
 	}
 	delete(r.attaches, q.spec)
 	if len(q.ok) == 0 {
-		q.reply <- attachReply{err: errors.Join(q.errs...)}
+		err := errors.Join(q.errs...)
+		r.reply(func() { q.reply <- attachReply{err: err} })
 		return
 	}
 	best := slices.MinFunc(slices.Collect(maps.Keys(q.ok)), func(x, y *session) int { return cmp.Compare(q.rank[x], q.rank[y]) })
-	q.reply <- attachReply{at: q.ok[best]}
+	at := q.ok[best]
+	r.reply(func() { q.reply <- attachReply{at: at} })
 	// The sessions that failed get the spec again.
 	r.attachMissing()
 }
 
-// detachProgress replies nil to q when each session detached and the
-// callbacks of q ran. It reports whether it replied.
+// detachProgress queues the reply nil to the request for the next flush when each session
+// detached and the callbacks of the request ran. It reports whether it queued the reply.
 func (r *root) detachProgress(q *detachReq) bool {
 	if len(q.wait) > 0 || r.done < q.lastSeq {
 		return false
 	}
-	q.reply <- nil
+	r.reply(func() { q.reply <- nil })
 	return true
 }
 
