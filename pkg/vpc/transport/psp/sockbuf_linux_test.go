@@ -48,7 +48,7 @@ func TestSockBufs(t *testing.T) {
 			}{{unix.SO_RCVBUF, "rmem_max", tc.rcv}, {unix.SO_SNDBUF, "wmem_max", tc.snd}} {
 				want := o.want
 				if !admin {
-					want = min(want, sysctl(t, "/proc/sys/net/core/"+o.limit))
+					want = min(want, bufLimit(t, o.opt))
 				}
 				var got int
 				var gerr error
@@ -74,10 +74,15 @@ func netAdmin(t *testing.T) bool {
 	return false
 }
 
-func sysctl(t *testing.T, path string) int {
-	b, err := os.ReadFile(path)
+// bufLimit asks the kernel for its limit of a buffer with no CAP_NET_ADMIN
+// (rmem_max or wmem_max). A container outside the host network namespace can
+// have no /proc/sys/net/core, so the test sets a large buffer and reads it.
+func bufLimit(t *testing.T, opt int) int {
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM, 0)
 	require.NoError(t, err)
-	n, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	defer unix.Close(fd)
+	require.NoError(t, unix.SetsockoptInt(fd, unix.SOL_SOCKET, opt, 1<<29))
+	got, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, opt)
 	require.NoError(t, err)
-	return n
+	return got / 2
 }
