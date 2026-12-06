@@ -27,13 +27,20 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
+// hookCallTimeout is the deadline of one extension hook call. The hook server
+// runs in the same process, so a call is fast unless the process gets almost
+// no CPU. A failed call delays the snapshot until the next try, so the
+// deadline is long enough for a slow process and still ends a call that hangs.
+const hookCallTimeout = 10 * time.Second
+
 // ExtensionServer encapsulates the logic for interacting with Extensions for
 // Envoy Gateway when performing xDS translation.
 type ExtensionServer struct {
 	extension.EnvoyGatewayExtensionClient
 
 	// FailOpen indicates whether xDS translation should continue if an extension
-	// fails to respond.
+	// fails to respond. When it is false, a failed hook call fails the
+	// translation: the runner keeps the last snapshot and tries again.
 	FailOpen bool
 }
 
@@ -64,7 +71,13 @@ func NewExtensionServer(addr string, opts ...ExtensionServerOption) (*ExtensionS
 	for _, opt := range opts {
 		opt(options)
 	}
-	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(options.Creds))
+	conn, err := grpc.NewClient(addr,
+		grpc.WithTransportCredentials(options.Creds),
+		// Do not let the channel go idle. A translation can come many hours
+		// after the last one. After the idle timeout, the first call must
+		// resolve, connect and do the handshake again inside its deadline.
+		grpc.WithIdleTimeout(0),
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +126,7 @@ func processExtensionPostListenerHook(
 		return err
 	}
 	log.Debug("Processing extension post listener hook", "listener", xdsListener.Name)
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, hookCallTimeout)
 	defer cancel()
 	resp, err := c.PostHTTPListenerModify(ctx,
 		&extension.PostHTTPListenerModifyRequest{
@@ -167,7 +180,7 @@ func processExtensionPostRouteHook(
 			vh := routeCfg.VirtualHosts[vhIdx]
 			for i, route := range vh.GetRoutes() {
 				log.Debug("Processing extension post route hook", "route", route.GetName())
-				reqCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+				reqCtx, cancel := context.WithTimeout(ctx, hookCallTimeout)
 				resp, err := c.PostRouteModify(reqCtx, &extension.PostRouteModifyRequest{
 					Route: route,
 				})
@@ -181,7 +194,7 @@ func processExtensionPostRouteHook(
 			}
 
 			log.Debug("Processing extension post virtual host hook", "virtualHost", vh.GetName())
-			vhCtx, vhCancel := context.WithTimeout(ctx, 2*time.Second)
+			vhCtx, vhCancel := context.WithTimeout(ctx, hookCallTimeout)
 			vhResp, err := c.PostVirtualHostModify(vhCtx, &extension.PostVirtualHostModifyRequest{
 				VirtualHost: vh,
 			})
@@ -216,7 +229,7 @@ func processExtensionPostTranslateHook(
 		clusterProtos[i] = r.(*clusterv3.Cluster)
 	}
 
-	reqCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	reqCtx, cancel := context.WithTimeout(ctx, hookCallTimeout)
 	defer cancel()
 	resp, err := c.PostTranslateModify(reqCtx, &extension.PostTranslateModifyRequest{
 		Clusters: clusterProtos,

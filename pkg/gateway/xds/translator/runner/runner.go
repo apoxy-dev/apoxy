@@ -9,6 +9,9 @@ import (
 	"context"
 	"log/slog"
 	"sync"
+	"time"
+
+	"k8s.io/client-go/util/workqueue"
 
 	"github.com/apoxy-dev/apoxy/pkg/gateway/ir"
 	"github.com/apoxy-dev/apoxy/pkg/gateway/message"
@@ -19,6 +22,11 @@ import (
 
 const (
 	xdsRuner = "xds-runner"
+
+	// retryBaseDelay and retryMaxDelay set the limits of the wait before
+	// a failed translation runs again.
+	retryBaseDelay = time.Second
+	retryMaxDelay  = time.Minute
 )
 
 // PatchFunc changes the translated xDS resource table for one IR key. It runs
@@ -57,10 +65,20 @@ type Runner struct {
 	// can race their Store calls. The last write then wins with a stale
 	// value.
 	translateMu sync.Mutex
+
+	// retry gets a signal when a failed translation must run again. The
+	// retranslate loop then runs translation for every known IR key.
+	retry chan struct{}
+	// backoff gives the wait before the next try of each failed IR key.
+	backoff workqueue.TypedRateLimiter[string]
 }
 
 func New(cfg *Config) *Runner {
-	return &Runner{Config: *cfg}
+	return &Runner{
+		Config:  *cfg,
+		retry:   make(chan struct{}, 1),
+		backoff: workqueue.NewTypedItemExponentialFailureRateLimiter[string](retryBaseDelay, retryMaxDelay),
+	}
 }
 
 func (r *Runner) Name() string {
@@ -71,28 +89,40 @@ func (r *Runner) Name() string {
 func (r *Runner) Start(ctx context.Context) (err error) {
 	r.Logger = log.DefaultLogger.With("runner", r.Name())
 	go r.subscribeAndTranslate(ctx)
-	if r.Retranslate != nil {
-		go r.handleRetranslate(ctx)
-	}
+	go r.handleRetranslate(ctx)
 	r.Logger.Info("Started")
 	return
 }
 
 // handleRetranslate runs translation again for every known IR key each time
-// the Retranslate channel fires.
+// the Retranslate channel or the retry channel fires. A nil Retranslate
+// channel never fires.
 func (r *Runner) handleRetranslate(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-r.Retranslate:
+		case <-r.retry:
 		}
-		for key, val := range r.XdsIR.LoadAll() {
-			if err := r.translateAndStore(ctx, key, val); err != nil {
+		for key := range r.XdsIR.LoadAll() {
+			if err := r.retranslate(ctx, key); err != nil {
 				r.Logger.Error("Failed to retranslate xds ir", "key", key, "error", err)
 			}
 		}
 	}
+}
+
+// retranslate translates the latest IR of key. It reads the IR under the lock.
+// Thus it cannot store a result older than the one the subscription stored.
+func (r *Runner) retranslate(ctx context.Context, key string) error {
+	r.translateMu.Lock()
+	defer r.translateMu.Unlock()
+	val, ok := r.XdsIR.Load(key)
+	if !ok {
+		return nil
+	}
+	return r.translateAndStoreLocked(ctx, key, val)
 }
 
 // translateAndStore runs xDS translation for one IR key and publishes the
@@ -101,11 +131,21 @@ func (r *Runner) handleRetranslate(ctx context.Context) {
 func (r *Runner) translateAndStore(ctx context.Context, key string, val *ir.Xds) error {
 	r.translateMu.Lock()
 	defer r.translateMu.Unlock()
+	return r.translateAndStoreLocked(ctx, key, val)
+}
+
+// translateAndStoreLocked does the work of translateAndStore. The caller holds
+// translateMu. On an error, for example a failed extension hook call, it does
+// not publish the result. Envoy then keeps the last snapshot of the key, and
+// the translation runs again after a backoff.
+func (r *Runner) translateAndStoreLocked(ctx context.Context, key string, val *ir.Xds) error {
 	t := &translator.Translator{Ctx: ctx, ExtensionServer: r.ExtensionServer}
 	result, err := t.Translate(val)
 	if err != nil {
+		r.scheduleRetry(key)
 		return err
 	}
+	r.backoff.Forget(key)
 	if result == nil || result.XdsResources == nil {
 		return nil
 	}
@@ -114,6 +154,18 @@ func (r *Runner) translateAndStore(ctx context.Context, key string, val *ir.Xds)
 	}
 	r.Xds.Store(key, result)
 	return nil
+}
+
+// scheduleRetry signals the retranslate loop after the backoff of key.
+func (r *Runner) scheduleRetry(key string) {
+	delay := r.backoff.When(key)
+	r.Logger.Warn("Did not publish the xDS snapshot, translation runs again after a delay", "key", key, "delay", delay)
+	time.AfterFunc(delay, func() {
+		select {
+		case r.retry <- struct{}{}:
+		default:
+		}
+	})
 }
 
 func (r *Runner) subscribeAndTranslate(ctx context.Context) {
@@ -128,6 +180,7 @@ func (r *Runner) subscribeAndTranslate(ctx context.Context) {
 
 			if update.Delete {
 				r.Xds.Delete(key)
+				r.backoff.Forget(key)
 			} else {
 				// The full IR dump is Debug-only — at Info it is a 100KB+ line
 				// on every bus update.
