@@ -107,8 +107,6 @@ func WithTenantKeyFromNamespace() ServerOption {
 
 // WithExtensionServer sets the extension server for the server options. If failOpen is true,
 // the server will still translate xDS (unmodified) if the extension server is not available.
-// If failOpen is false, a failed hook call does not publish a snapshot. Envoy keeps the last
-// snapshot, and the translation runs again after a backoff.
 func WithExtensionServer(addr string, creds credentials.TransportCredentials, failOpen bool) ServerOption {
 	return func(o *serverOptions) {
 		o.extensionEnabled = true

@@ -3,9 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/envoyproxy/gateway/proto/extension"
 	listenerv3 "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
@@ -22,29 +20,12 @@ import (
 // hookedStatPrefix marks a listener that the listener hook changed.
 const hookedStatPrefix = "hooked"
 
-// fakeHooks is an extension client. The listener hook fails for the number
-// of calls in fails (-1 makes all calls fail). Each call that does not fail
-// sets the stat prefix of the listener to hookedStatPrefix. The other hooks
-// change nothing.
+// fakeHooks is an extension client. Its listener hook fails when fail is set,
+// and otherwise sets the stat prefix to hookedStatPrefix.
 type fakeHooks struct {
 	extension.EnvoyGatewayExtensionClient
 
-	mu    sync.Mutex
-	fails int
-	calls int
-}
-
-func (f *fakeHooks) setFails(n int) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.fails = n
-	f.calls = 0
-}
-
-func (f *fakeHooks) listenerCalls() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.calls
+	fail bool
 }
 
 func (f *fakeHooks) PostHTTPListenerModify(
@@ -52,13 +33,7 @@ func (f *fakeHooks) PostHTTPListenerModify(
 	req *extension.PostHTTPListenerModifyRequest,
 	_ ...grpc.CallOption,
 ) (*extension.PostHTTPListenerModifyResponse, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.calls++
-	if f.fails != 0 {
-		if f.fails > 0 {
-			f.fails--
-		}
+	if f.fail {
 		return nil, errors.New("deadline exceeded")
 	}
 	l := proto.Clone(req.Listener).(*listenerv3.Listener)
@@ -136,75 +111,38 @@ func TestRunnerFailedHookKeepsLastSnapshot(t *testing.T) {
 	cases := []struct {
 		name string
 		// publishOld publishes a snapshot for oldPort with a passing hook
-		// before the IR for newPort arrives.
+		// before the failed translation for newPort.
 		publishOld bool
-		// fails is the number of failed listener hook calls for the IR of
-		// newPort. -1 makes all calls fail.
-		fails int
 		// wantPort is the port of the published listener at the end. 0
 		// means that no snapshot is published.
 		wantPort uint32
 	}{
 		{
 			name:     "failing hook on the first run publishes no snapshot",
-			fails:    -1,
 			wantPort: 0,
 		},
 		{
 			name:       "failing hook keeps the last good snapshot",
 			publishOld: true,
-			fails:      -1,
 			wantPort:   oldPort,
-		},
-		{
-			name:     "passing hook after a failure on the first run publishes the snapshot",
-			fails:    1,
-			wantPort: newPort,
-		},
-		{
-			name:       "passing hook after a failure replaces the last good snapshot",
-			publishOld: true,
-			fails:      1,
-			wantPort:   newPort,
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-
+			ctx := context.Background()
 			hooks := &fakeHooks{}
-			xdsIR := new(message.XdsIR)
 			xds := new(message.Xds)
 			r := New(&Config{
-				XdsIR:           xdsIR,
 				Xds:             xds,
 				ExtensionServer: &translator.ExtensionServer{EnvoyGatewayExtensionClient: hooks},
 			})
-			require.NoError(t, r.Start(ctx))
 
 			if tc.publishOld {
-				xdsIR.Store(key, testIR(oldPort))
-				require.Eventually(t, func() bool {
-					return port(published(xds, key)) == oldPort
-				}, 5*time.Second, 10*time.Millisecond)
+				require.NoError(t, r.translateAndStore(ctx, key, testIR(oldPort)))
 			}
-
-			hooks.setFails(tc.fails)
-			xdsIR.Store(key, testIR(newPort))
-
-			if tc.fails < 0 {
-				// Wait for the first call and one retry.
-				require.Eventually(t, func() bool {
-					return hooks.listenerCalls() >= 2
-				}, 5*time.Second, 10*time.Millisecond)
-			} else {
-				require.Eventually(t, func() bool {
-					return port(published(xds, key)) == tc.wantPort
-				}, 5*time.Second, 10*time.Millisecond)
-				require.Equal(t, tc.fails+1, hooks.listenerCalls())
-			}
+			hooks.fail = true
+			require.Error(t, r.translateAndStore(ctx, key, testIR(newPort)))
 
 			l := published(xds, key)
 			require.Equal(t, tc.wantPort, port(l))

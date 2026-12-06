@@ -106,15 +106,23 @@ func (t *Translator) Translate(xdsIR *ir.Xds) (*types.ResourceVersionTable, erro
 		errs = errors.Join(errs, err)
 	}
 
-	if err := t.notifyExtensionServerAboutListeners(tCtx, xdsIR); err != nil {
+	// All extension hook calls of this translation share one deadline.
+	ctx := t.Ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, hookTimeout)
+	defer cancel()
+
+	if err := t.notifyExtensionServerAboutListeners(ctx, tCtx, xdsIR); err != nil {
 		errs = errors.Join(errs, err)
 	}
 
-	if err := t.notifyExtensionServerAboutRoutes(tCtx); err != nil {
+	if err := t.notifyExtensionServerAboutRoutes(ctx, tCtx); err != nil {
 		errs = errors.Join(errs, err)
 	}
 
-	if err := t.notifyExtensionServerAboutClusters(tCtx); err != nil {
+	if err := t.notifyExtensionServerAboutClusters(ctx, tCtx); err != nil {
 		errs = errors.Join(errs, err)
 	}
 
@@ -131,12 +139,12 @@ func (t *Translator) Translate(xdsIR *ir.Xds) (*types.ResourceVersionTable, erro
 // notifyExtensionServerAboutRoutes calls the extension server's PostRouteModify
 // hook for each route in every RouteConfiguration. This allows the extension to
 // inject per-route metadata (e.g., project_id into filter_metadata).
-func (t *Translator) notifyExtensionServerAboutRoutes(tCtx *types.ResourceVersionTable) error {
+func (t *Translator) notifyExtensionServerAboutRoutes(ctx context.Context, tCtx *types.ResourceVersionTable) error {
 	if t.ExtensionServer == nil {
 		return nil
 	}
 
-	if err := processExtensionPostRouteHook(t.Ctx, tCtx, t.ExtensionServer.EnvoyGatewayExtensionClient); err != nil {
+	if err := processExtensionPostRouteHook(ctx, tCtx, t.ExtensionServer.EnvoyGatewayExtensionClient); err != nil {
 		if !t.ExtensionServer.FailOpen {
 			return err
 		}
@@ -148,12 +156,12 @@ func (t *Translator) notifyExtensionServerAboutRoutes(tCtx *types.ResourceVersio
 
 // notifyExtensionServerAboutClusters calls the extension server's
 // PostTranslateModify hook with all translated xDS clusters.
-func (t *Translator) notifyExtensionServerAboutClusters(tCtx *types.ResourceVersionTable) error {
+func (t *Translator) notifyExtensionServerAboutClusters(ctx context.Context, tCtx *types.ResourceVersionTable) error {
 	if t.ExtensionServer == nil {
 		return nil
 	}
 
-	if err := processExtensionPostTranslateHook(t.Ctx, tCtx, t.ExtensionServer.EnvoyGatewayExtensionClient); err != nil {
+	if err := processExtensionPostTranslateHook(ctx, tCtx, t.ExtensionServer.EnvoyGatewayExtensionClient); err != nil {
 		if !t.ExtensionServer.FailOpen {
 			return err
 		}
@@ -190,6 +198,7 @@ func findIRListenersByXDSListener(xdsIR *ir.Xds, listener *listenerv3.Listener) 
 
 // notifyExtensionServerAboutListeners calls the extension server about all the translated listeners.
 func (t *Translator) notifyExtensionServerAboutListeners(
+	ctx context.Context,
 	tCtx *types.ResourceVersionTable,
 	xdsIR *ir.Xds,
 ) error {
@@ -211,7 +220,7 @@ func (t *Translator) notifyExtensionServerAboutListeners(
 				}
 			}
 		}
-		if err := processExtensionPostListenerHook(t.Ctx, tCtx, listener, policies, t.ExtensionServer.EnvoyGatewayExtensionClient); err != nil {
+		if err := processExtensionPostListenerHook(ctx, tCtx, listener, policies, t.ExtensionServer.EnvoyGatewayExtensionClient); err != nil {
 			// If the extension server returns an error, and the extension server is not configured to fail open,
 			// then propagate the error.
 			if !t.ExtensionServer.FailOpen {

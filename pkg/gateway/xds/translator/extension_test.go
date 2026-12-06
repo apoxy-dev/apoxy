@@ -8,6 +8,7 @@ package translator
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/envoyproxy/gateway/proto/extension"
 	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
@@ -15,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 
+	"github.com/apoxy-dev/apoxy/pkg/gateway/ir"
 	"github.com/apoxy-dev/apoxy/pkg/gateway/xds/types"
 )
 
@@ -67,4 +69,88 @@ func TestProcessExtensionPostTranslateHook(t *testing.T) {
 			require.Equal(t, added.Name, got[0].(*clusterv3.Cluster).Name)
 		})
 	}
+}
+
+// deadlineClient records the deadline and the context error of each
+// extension hook call.
+type deadlineClient struct {
+	extension.EnvoyGatewayExtensionClient
+
+	deadlines []time.Time
+	errs      []error
+}
+
+func (c *deadlineClient) record(ctx context.Context) {
+	d, _ := ctx.Deadline()
+	c.deadlines = append(c.deadlines, d)
+	c.errs = append(c.errs, ctx.Err())
+}
+
+func (c *deadlineClient) PostHTTPListenerModify(
+	ctx context.Context, _ *extension.PostHTTPListenerModifyRequest, _ ...grpc.CallOption,
+) (*extension.PostHTTPListenerModifyResponse, error) {
+	c.record(ctx)
+	return &extension.PostHTTPListenerModifyResponse{}, nil
+}
+
+func (c *deadlineClient) PostRouteModify(
+	ctx context.Context, _ *extension.PostRouteModifyRequest, _ ...grpc.CallOption,
+) (*extension.PostRouteModifyResponse, error) {
+	c.record(ctx)
+	return &extension.PostRouteModifyResponse{}, nil
+}
+
+func (c *deadlineClient) PostVirtualHostModify(
+	ctx context.Context, _ *extension.PostVirtualHostModifyRequest, _ ...grpc.CallOption,
+) (*extension.PostVirtualHostModifyResponse, error) {
+	c.record(ctx)
+	return &extension.PostVirtualHostModifyResponse{}, nil
+}
+
+func (c *deadlineClient) PostTranslateModify(
+	ctx context.Context, _ *extension.PostTranslateModifyRequest, _ ...grpc.CallOption,
+) (*extension.PostTranslateModifyResponse, error) {
+	c.record(ctx)
+	return &extension.PostTranslateModifyResponse{}, nil
+}
+
+func TestTranslateHooksShareOneDeadline(t *testing.T) {
+	c := &deadlineClient{}
+	tr := &Translator{
+		Ctx:             context.Background(),
+		ExtensionServer: &ExtensionServer{EnvoyGatewayExtensionClient: c},
+	}
+	xdsIR := &ir.Xds{
+		HTTP: []*ir.HTTPListener{{
+			CoreListenerDetails: ir.CoreListenerDetails{
+				Name:    "default/http",
+				Address: "0.0.0.0",
+				Port:    10080,
+			},
+			Hostnames: []string{"*"},
+			Routes: []*ir.HTTPRoute{{
+				Name:     "route",
+				Hostname: "*",
+				Destination: &ir.RouteDestination{
+					Name: "route-dest",
+					Settings: []*ir.DestinationSetting{{
+						Endpoints: []*ir.DestinationEndpoint{{Host: "1.2.3.4", Port: 8080}},
+					}},
+				},
+			}},
+		}},
+	}
+
+	start := time.Now()
+	_, err := tr.Translate(xdsIR)
+	require.NoError(t, err)
+	end := time.Now()
+
+	// Listener, route, virtual host and cluster hooks.
+	require.Len(t, c.deadlines, 4)
+	for i, d := range c.deadlines {
+		require.True(t, d.Equal(c.deadlines[0]), "hook calls have different deadlines")
+		require.NoError(t, c.errs[i], "hook call %d got a done context", i)
+	}
+	require.WithinRange(t, c.deadlines[0], start.Add(hookTimeout), end.Add(hookTimeout))
 }
