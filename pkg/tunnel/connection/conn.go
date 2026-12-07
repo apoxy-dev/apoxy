@@ -12,5 +12,6 @@ type Connection interface {
 	String() string
 
 	ReadPacket([]byte) (int, error)
-	WritePacket([]byte) ([]byte, error)
+	// WritePacket must not keep pkt after it returns.
+	WritePacket(pkt []byte) ([]byte, error)
 }

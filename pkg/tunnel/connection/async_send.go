@@ -2,6 +2,7 @@ package connection
 
 import (
 	"log/slog"
+	"sync"
 	"sync/atomic"
 
 	"github.com/apoxy-dev/apoxy/pkg/tunnel/metrics"
@@ -11,6 +12,23 @@ import (
 // 1500 bytes each ≈ 384KB per connection — enough to absorb short QUIC
 // flow-control stalls without unbounded memory growth.
 const asyncSendQueueSize = 256
+
+// sendBufPool holds the copy buffers of the send queues. Each buffer has a
+// capacity of defaultMTU bytes.
+var sendBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, defaultMTU)
+		return &b
+	},
+}
+
+// putSendBuf puts b back in sendBufPool. A buffer for a packet larger than
+// defaultMTU does not go back.
+func putSendBuf(b *[]byte) {
+	if cap(*b) == defaultMTU {
+		sendBufPool.Put(b)
+	}
+}
 
 // asyncSendConn wraps a Connection with a bounded send queue drained by a
 // dedicated writer goroutine. WritePacket enqueues a copy and returns
@@ -24,10 +42,12 @@ const asyncSendQueueSize = 256
 type asyncSendConn struct {
 	Connection
 
-	sendQ  chan []byte
+	sendQ  chan *[]byte
 	onICMP func([]byte)
-	addr   string // for logs/metrics
-	closed atomic.Bool
+	// release takes back a buffer after its send or its drop.
+	release func(*[]byte)
+	addr    string // for logs/metrics
+	closed  atomic.Bool
 	// stop closes at Close or shutdownSender. sendQ stays open, because
 	// WritePacket can still send on it.
 	stop chan struct{}
@@ -41,8 +61,9 @@ type asyncSendConn struct {
 func newAsyncSendConn(c Connection, addr string, onICMP func([]byte)) *asyncSendConn {
 	a := &asyncSendConn{
 		Connection: c,
-		sendQ:      make(chan []byte, asyncSendQueueSize),
+		sendQ:      make(chan *[]byte, asyncSendQueueSize),
 		onICMP:     onICMP,
+		release:    putSendBuf,
 		addr:       addr,
 		stop:       make(chan struct{}),
 		done:       make(chan struct{}),
@@ -71,8 +92,8 @@ func (a *asyncSendConn) run() {
 	}
 }
 
-func (a *asyncSendConn) send(pkt []byte) {
-	icmp, err := a.Connection.WritePacket(pkt)
+func (a *asyncSendConn) send(buf *[]byte) {
+	icmp, err := a.Connection.WritePacket(*buf)
 	if err != nil {
 		slog.Debug("async send: WritePacket failed",
 			slog.String("addr", a.addr), slog.Any("error", err))
@@ -81,26 +102,34 @@ func (a *asyncSendConn) send(pkt []byte) {
 	if len(icmp) > 0 && a.onICMP != nil {
 		a.onICMP(icmp)
 	}
+	// The buffer goes back to the pool only after the inner write returns.
+	a.release(buf)
 }
 
-// WritePacket enqueues pkt for asynchronous delivery. The caller retains
-// ownership of pkt and is free to mutate/recycle it once WritePacket returns,
-// so we copy into a freshly-allocated slice. On queue overflow the packet is
-// dropped rather than blocking — a slow underlying connection must not stall
-// the splice goroutine that also serves sibling connections.
+// WritePacket enqueues a copy of pkt, so the caller can reuse pkt. It drops the
+// packet when the queue is full, so a slow connection cannot stop the splice.
 func (a *asyncSendConn) WritePacket(pkt []byte) ([]byte, error) {
 	if a.closed.Load() {
 		return nil, nil
 	}
-	buf := make([]byte, len(pkt))
-	copy(buf, pkt)
+	var buf *[]byte
+	if len(pkt) <= defaultMTU {
+		buf = sendBufPool.Get().(*[]byte)
+		*buf = (*buf)[:len(pkt)]
+	} else {
+		b := make([]byte, len(pkt))
+		buf = &b
+	}
+	copy(*buf, pkt)
 	select {
 	case a.sendQ <- buf:
 		return nil, nil
 	case <-a.stop:
+		a.release(buf)
 		return nil, nil
 	default:
 		metrics.TunnelPacketsDropped.WithLabelValues("async_send_queue_full").Inc()
+		a.release(buf)
 		return nil, nil
 	}
 }

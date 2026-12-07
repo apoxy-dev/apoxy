@@ -1,6 +1,7 @@
 package connection_test
 
 import (
+	"bytes"
 	"net"
 	"net/netip"
 	"sync/atomic"
@@ -23,14 +24,14 @@ func (m *MockConnection) ReadPacket(p []byte) (int, error) {
 		return 0, net.ErrClosed
 	}
 
-	args := m.Called(p)
+	args := m.Called(bytes.Clone(p))
 	n := args.Int(0)
 	copy(p, args.Get(1).([]byte))
 	return n, args.Error(2)
 }
 
 func (m *MockConnection) WritePacket(p []byte) ([]byte, error) {
-	args := m.Called(p)
+	args := m.Called(bytes.Clone(p))
 	return args.Get(0).([]byte), args.Error(1)
 }
 
