@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 
+	"github.com/envoyproxy/gateway/proto/extension"
 	"google.golang.org/grpc/credentials"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -23,6 +24,8 @@ type serverOptions struct {
 	extensionServerAddr      string
 	extensionServerCreds     credentials.TransportCredentials
 	extensionFailOpen        bool
+	extensionClient          extension.EnvoyGatewayExtensionClient
+	extensionClientFailOpen  bool
 	client                   client.Client
 	workerdProjectNamespaces bool
 	tenantKeyFromNamespace   bool
@@ -116,6 +119,34 @@ func WithExtensionServer(addr string, creds credentials.TransportCredentials, fa
 	}
 }
 
+// WithExtensionClient sets the client for the extension hooks, such as a
+// server in the same process. It has priority over WithExtensionServer.
+func WithExtensionClient(c extension.EnvoyGatewayExtensionClient, failOpen bool) ServerOption {
+	return func(o *serverOptions) {
+		o.extensionClient = c
+		o.extensionClientFailOpen = failOpen
+	}
+}
+
+// extensionServer returns the extension hook client of the options, or nil
+// when the options set none.
+func (o *serverOptions) extensionServer() (*xdstranslator.ExtensionServer, error) {
+	switch {
+	case o.extensionClient != nil:
+		return &xdstranslator.ExtensionServer{
+			EnvoyGatewayExtensionClient: o.extensionClient,
+			FailOpen:                    o.extensionClientFailOpen,
+		}, nil
+	case o.extensionEnabled:
+		return xdstranslator.NewExtensionServer(
+			o.extensionServerAddr,
+			xdstranslator.WithExtensionFailOpen(o.extensionFailOpen),
+			xdstranslator.WithExtensionCreds(o.extensionServerCreds),
+		)
+	}
+	return nil, nil
+}
+
 // RunServer runs the Gateway API xDS server. Uses resources to subscribe to
 // Gateway-API resource updates, translates it to xDS IR and infra IR resources,
 // and publishes them via xDS snapshotter service.
@@ -171,18 +202,14 @@ func RunServer(ctx context.Context, resources *message.ProviderResources, opts .
 	}
 	xdsTranslatorRunner := xdstranslatorrunner.New(xdsTranslatorCfg)
 
-	if options.extensionEnabled {
-		logger.Info("Initializing extension server")
-		var err error
-		xdsTranslatorRunner.ExtensionServer, err = xdstranslator.NewExtensionServer(
-			options.extensionServerAddr,
-			xdstranslator.WithExtensionFailOpen(options.extensionFailOpen),
-			xdstranslator.WithExtensionCreds(options.extensionServerCreds),
-		)
-		if err != nil {
-			return err
-		}
+	ext, err := options.extensionServer()
+	if err != nil {
+		return err
 	}
+	if ext != nil {
+		logger.Info("Initializing extension server")
+	}
+	xdsTranslatorRunner.ExtensionServer = ext
 
 	if err := xdsTranslatorRunner.Start(ctx); err != nil {
 		return err
