@@ -104,6 +104,8 @@ func (m *muxedConn) readFromConn(conn Connection, w *asyncSendConn) {
 		}
 
 		*pkt = (*pkt)[:n+m.headroom]
+		// Read the protocol now: after the handoff below, another goroutine can own the buffer.
+		proto := protocolFromPacket((*pkt)[m.headroom:])
 		select {
 		case m.incomingPackets <- pkt:
 		case <-m.done:
@@ -120,9 +122,9 @@ func (m *muxedConn) readFromConn(conn Connection, w *asyncSendConn) {
 		metrics.TunnelPacketsReceived.Inc()
 		metrics.TunnelBytesReceived.Add(float64(n))
 
-		if c := metrics.GetProtocolCounters(protocolFromPacket((*pkt)[m.headroom:m.headroom+n]), "rx"); c != nil {
-			c.Packets.Inc()
-			c.Bytes.Add(float64(n))
+		if counters := metrics.GetProtocolCounters(proto, "rx"); counters != nil {
+			counters.Packets.Inc()
+			counters.Bytes.Add(float64(n))
 		}
 	}
 }
