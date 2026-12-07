@@ -30,15 +30,8 @@ func putSendBuf(b *[]byte) {
 	}
 }
 
-// asyncSendConn wraps a Connection with a bounded send queue drained by a
-// dedicated writer goroutine. WritePacket enqueues a copy and returns
-// immediately; a stalled or backpressured underlying connection cannot block
-// the caller. This eliminates head-of-line blocking in the splice path, where
-// the single TUN→muxer goroutine previously serialized WritePacket across
-// every connection.
-//
-// ReadPacket and the io.Closer are inherited from the embedded Connection
-// without interception.
+// asyncSendConn wraps a Connection with a bounded send queue and a sender goroutine, so a
+// slow connection cannot block the one goroutine that writes to all connections.
 type asyncSendConn struct {
 	Connection
 
@@ -47,17 +40,22 @@ type asyncSendConn struct {
 	// release takes back a buffer after its send or its drop.
 	release func(*[]byte)
 	addr    string // for logs/metrics
-	closed  atomic.Bool
-	// stop closes at Close or shutdownSender. sendQ stays open, because
-	// WritePacket can still send on it.
+	// state has closedBit after Close. Its other bits count the writers in WritePacket.
+	state atomic.Uint64
+	// stop closes after Close, when each writer that joined before Close has left.
 	stop chan struct{}
 	done chan struct{}
+	// Only tests set these hooks. afterClosedCheck runs in WritePacket after the closed
+	// check, and closeWaits runs in shutdownSender when writers are in WritePacket.
+	afterClosedCheck func()
+	closeWaits       func()
 }
 
-// newAsyncSendConn wraps c with a bounded send queue. onICMP, if non-nil, is
-// invoked synchronously from the sender goroutine with any ICMP reply that
-// the underlying WritePacket returns (e.g. DatagramTooLarge); callers can use
-// it to forward the reply back up the stack.
+// closedBit is the bit of asyncSendConn.state that Close sets.
+const closedBit = uint64(1) << 63
+
+// newAsyncSendConn wraps c with a bounded send queue. The sender goroutine calls onICMP,
+// if it is not nil, with each ICMP reply that the inner WritePacket returns.
 func newAsyncSendConn(c Connection, addr string, onICMP func([]byte)) *asyncSendConn {
 	a := &asyncSendConn{
 		Connection: c,
@@ -93,7 +91,9 @@ func (a *asyncSendConn) run() {
 }
 
 func (a *asyncSendConn) send(buf *[]byte) {
-	icmp, err := a.Connection.WritePacket(*buf)
+	// Cap the slice at its length, so the inner write cannot see bytes of an earlier packet.
+	pkt := *buf
+	icmp, err := a.Connection.WritePacket(pkt[:len(pkt):len(pkt)])
 	if err != nil {
 		slog.Debug("async send: WritePacket failed",
 			slog.String("addr", a.addr), slog.Any("error", err))
@@ -109,8 +109,20 @@ func (a *asyncSendConn) send(buf *[]byte) {
 // WritePacket enqueues a copy of pkt, so the caller can reuse pkt. It drops the
 // packet when the queue is full, so a slow connection cannot stop the splice.
 func (a *asyncSendConn) WritePacket(pkt []byte) ([]byte, error) {
-	if a.closed.Load() {
-		return nil, nil
+	// A writer joins only before Close, and the last writer out after Close closes stop.
+	// Thus the final drain of the sender sees each packet that a writer put in sendQ.
+	for {
+		state := a.state.Load()
+		if state&closedBit != 0 {
+			return nil, nil
+		}
+		if a.state.CompareAndSwap(state, state+1) {
+			break
+		}
+	}
+	defer a.leave()
+	if a.afterClosedCheck != nil {
+		a.afterClosedCheck()
 	}
 	var buf *[]byte
 	if len(pkt) <= defaultMTU {
@@ -123,9 +135,6 @@ func (a *asyncSendConn) WritePacket(pkt []byte) ([]byte, error) {
 	copy(*buf, pkt)
 	select {
 	case a.sendQ <- buf:
-		return nil, nil
-	case <-a.stop:
-		a.release(buf)
 		return nil, nil
 	default:
 		metrics.TunnelPacketsDropped.WithLabelValues("async_send_queue_full").Inc()
@@ -141,13 +150,23 @@ func (a *asyncSendConn) Close() error {
 	return a.Connection.Close()
 }
 
-// shutdownSender stops the sender goroutine without closing the underlying
-// connection. Used when the underlying is being closed out-of-band (e.g. by
-// readFromConn detecting QUIC closure) — we still need to reclaim the
-// goroutine but must not double-close the underlying.
-func (a *asyncSendConn) shutdownSender() {
-	if !a.closed.Swap(true) {
+// leave removes a writer from the count. The last writer out after Close closes stop.
+func (a *asyncSendConn) leave() {
+	if a.state.Add(^uint64(0)) == closedBit {
 		close(a.stop)
+	}
+}
+
+// shutdownSender stops the sender goroutine but does not close the inner connection.
+// readFromConn uses it when the inner connection closes by itself.
+func (a *asyncSendConn) shutdownSender() {
+	old := a.state.Or(closedBit)
+	if old&closedBit == 0 {
+		if old == 0 {
+			close(a.stop)
+		} else if a.closeWaits != nil {
+			a.closeWaits()
+		}
 	}
 	<-a.done
 }

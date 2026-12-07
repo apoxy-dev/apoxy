@@ -90,6 +90,9 @@ func (h *sendHarness) WritePacket(p []byte) ([]byte, error) {
 	seq := binary.BigEndian.Uint16(p)
 	id := &p[:1][0]
 	h.mu.Lock()
+	if cap(p) != len(p) {
+		h.errs = append(h.errs, fmt.Sprintf("packet %d: the inner write can see %d bytes after the packet", seq, cap(p)-len(p)))
+	}
 	if h.released[id] > 0 {
 		h.errs = append(h.errs, fmt.Sprintf("packet %d: the inner write got a released buffer", seq))
 	}
@@ -165,8 +168,8 @@ func (h *sendHarness) release(b *[]byte) {
 	}
 }
 
-// write makes packet seq with size bytes, records it and writes it.
-func (h *sendHarness) write(t *testing.T, seq uint16, size int) []byte {
+// packet makes packet seq with size bytes and records it.
+func (h *sendHarness) packet(seq uint16, size int) []byte {
 	pkt := make([]byte, size)
 	binary.BigEndian.PutUint16(pkt, seq)
 	for i := 2; i < size; i++ {
@@ -175,6 +178,12 @@ func (h *sendHarness) write(t *testing.T, seq uint16, size int) []byte {
 	h.mu.Lock()
 	h.sent[seq] = bytes.Clone(pkt)
 	h.mu.Unlock()
+	return pkt
+}
+
+// write makes packet seq with size bytes, records it and writes it.
+func (h *sendHarness) write(t *testing.T, seq uint16, size int) []byte {
+	pkt := h.packet(seq, size)
 	_, err := h.a.WritePacket(pkt)
 	require.NoError(t, err)
 	return pkt
@@ -254,7 +263,6 @@ func TestAsyncSendBuffers(t *testing.T) {
 		holdICMP  bool
 		icmp      func(seq uint16) bool
 		drops     int // Drops because the queue is full.
-		stopDrops int // Drops because the sender stopped.
 		run       func(t *testing.T, h *sendHarness)
 	}{
 		{
@@ -340,22 +348,42 @@ func TestAsyncSendBuffers(t *testing.T) {
 			},
 		},
 		{
-			name:      "writer that passed the closed check after the sender stopped",
-			holdWrite: true,
-			stopDrops: 1,
+			name: "close while a writer is after the closed check",
 			run: func(t *testing.T, h *sendHarness) {
-				h.write(t, 1, 1400)
-				waitFor(t, h.entered, "write")
-				for seq := uint16(2); seq <= asyncSendQueueSize+1; seq++ {
-					h.write(t, seq, 1400)
+				paused := make(chan struct{})
+				resume := make(chan struct{})
+				letWriterGo := sync.OnceFunc(func() { close(resume) })
+				defer letWriterGo()
+				h.a.afterClosedCheck = func() {
+					close(paused)
+					<-resume
 				}
-				// Close stop and keep closed false, as a writer sees it after its closed check.
-				close(h.a.stop)
-				// Set closed at the end, so that Close does not close stop again.
-				defer h.a.closed.Store(true)
-				h.write(t, asyncSendQueueSize+2, 1400)
-				require.Equal(t, 1, h.allReleases(), "release of the buffer after stop")
-				h.letWriteGo()
+				waiting := make(chan struct{})
+				h.a.closeWaits = func() { close(waiting) }
+				pkt := h.packet(1, 1400)
+				wrote := make(chan struct{})
+				go func() {
+					defer close(wrote)
+					_, _ = h.a.WritePacket(pkt)
+				}()
+				waitFor(t, paused, "closed check")
+				closed := make(chan error, 1)
+				go func() { closed <- h.a.Close() }()
+				// The old code stops the sender here, before the writer can send its packet.
+				select {
+				case <-h.a.done:
+				case <-waiting:
+				case <-time.After(5 * time.Second):
+					t.Fatal("Close did not stop the sender or wait for the writer after 5s")
+				}
+				letWriterGo()
+				waitFor(t, wrote, "WritePacket")
+				select {
+				case err := <-closed:
+					require.NoError(t, err)
+				case <-time.After(5 * time.Second):
+					t.Fatal("no return from Close after 5s")
+				}
 			},
 		},
 		{
@@ -372,7 +400,7 @@ func TestAsyncSendBuffers(t *testing.T) {
 			h := newSendHarness(t, tc.holdWrite, tc.holdICMP, tc.icmp)
 			before := queueFullDrops()
 			tc.run(t, h)
-			h.check(t, tc.drops+tc.stopDrops)
+			h.check(t, tc.drops)
 			require.Equal(t, before+float64(tc.drops), queueFullDrops(), "queue full drops")
 		})
 	}
