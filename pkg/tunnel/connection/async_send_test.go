@@ -3,9 +3,11 @@ package connection
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +30,10 @@ type sendHarness struct {
 	icmpEntered chan struct{} // icmpEntered closes when the first onICMP starts.
 	holdOnce    sync.Once
 	icmpOnce    sync.Once
+	// closeLetsWriteGo makes the inner close let the held write go, as a real connection does.
+	closeLetsWriteGo bool
+	closes           atomic.Int32 // closes counts the inner closes.
+	closeErr         error        // closeErr is the result of the inner close.
 
 	mu        sync.Mutex
 	sent      map[uint16][]byte // The bytes of each packet that the test wrote.
@@ -68,16 +74,35 @@ func newSendHarness(t *testing.T, holdWrite, holdICMP bool, icmp func(uint16) bo
 	t.Cleanup(func() {
 		h.letWriteGo()
 		h.letICMPGo()
-		_ = h.a.Close()
+		_ = h.close(t)
 	})
 	return h
+}
+
+// close calls Close, and fails the test when Close does not return in 5s.
+func (h *sendHarness) close(t *testing.T) error {
+	closed := make(chan error, 1)
+	go func() { closed <- h.a.Close() }()
+	select {
+	case err := <-closed:
+		return err
+	case <-time.After(5 * time.Second):
+		t.Fatal("no return from Close after 5s")
+		return nil
+	}
 }
 
 func (h *sendHarness) String() string { return "send-test" }
 
 func (h *sendHarness) ReadPacket([]byte) (int, error) { return 0, net.ErrClosed }
 
-func (h *sendHarness) Close() error { return nil }
+func (h *sendHarness) Close() error {
+	h.closes.Add(1)
+	if h.closeLetsWriteGo {
+		h.letWriteGo()
+	}
+	return h.closeErr
+}
 
 func (h *sendHarness) errorf(format string, args ...any) {
 	h.mu.Lock()
@@ -226,14 +251,14 @@ func (h *sendHarness) allReleases() int {
 	return n
 }
 
-// check closes the sender and checks that each written or dropped buffer was
-// released one time. unsent is the number of packets that WritePacket dropped.
-func (h *sendHarness) check(t *testing.T, unsent int) {
-	require.NoError(t, h.a.Close())
+// check closes the sender and checks that each written or dropped buffer was released one
+// time. drops and rejected count the packets that WritePacket dropped with and without a buffer.
+func (h *sendHarness) check(t *testing.T, drops, rejected int) {
+	require.ErrorIs(t, h.close(t), h.closeErr)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	require.Empty(t, h.errs)
-	require.Len(t, h.written, len(h.sent)-unsent, "packets that the inner connection got")
+	require.Len(t, h.written, len(h.sent)-drops-rejected, "packets that the inner connection got")
 	dropped := 0
 	for id, n := range h.released {
 		require.Equal(t, 1, n, "releases of one buffer")
@@ -241,7 +266,7 @@ func (h *sendHarness) check(t *testing.T, unsent int) {
 			dropped++
 		}
 	}
-	require.Equal(t, unsent, dropped, "released buffers of dropped packets")
+	require.Equal(t, drops, dropped, "released buffers of dropped packets")
 	for id, seq := range h.written {
 		require.Equal(t, 1, h.released[id], "releases of the buffer of packet %d", seq)
 		if h.icmp(seq) {
@@ -254,6 +279,10 @@ func queueFullDrops() float64 {
 	return testutil.ToFloat64(metrics.TunnelPacketsDropped.WithLabelValues("async_send_queue_full"))
 }
 
+func closedDrops() float64 {
+	return testutil.ToFloat64(metrics.TunnelPacketsDropped.WithLabelValues("async_send_closed"))
+}
+
 // Each buffer that the sender sends or that WritePacket drops is released one
 // time: after the inner write and onICMP return, or at once at the drop.
 func TestAsyncSendBuffers(t *testing.T) {
@@ -263,6 +292,7 @@ func TestAsyncSendBuffers(t *testing.T) {
 		holdICMP  bool
 		icmp      func(seq uint16) bool
 		drops     int // Drops because the queue is full.
+		rejected  int // Drops because Close ran before WritePacket.
 		run       func(t *testing.T, h *sendHarness)
 	}{
 		{
@@ -387,6 +417,50 @@ func TestAsyncSendBuffers(t *testing.T) {
 			},
 		},
 		{
+			name:      "inner write returns only after the inner close",
+			holdWrite: true,
+			run: func(t *testing.T, h *sendHarness) {
+				h.closeLetsWriteGo = true
+				h.write(t, 1, 1400)
+				waitFor(t, h.entered, "write")
+				h.write(t, 2, 1400)
+				require.NoError(t, h.close(t))
+			},
+		},
+		{
+			name: "two Close calls at the same time",
+			run: func(t *testing.T, h *sendHarness) {
+				h.closeErr = errors.New("inner close failed")
+				h.write(t, 1, 1400)
+				start := make(chan struct{})
+				closed := make(chan error, 2)
+				for range 2 {
+					go func() {
+						<-start
+						closed <- h.a.Close()
+					}()
+				}
+				close(start)
+				for range 2 {
+					select {
+					case err := <-closed:
+						require.ErrorIs(t, err, h.closeErr)
+					case <-time.After(5 * time.Second):
+						t.Fatal("no return from Close after 5s")
+					}
+				}
+				require.Equal(t, int32(1), h.closes.Load(), "inner closes")
+			},
+		},
+		{
+			name:     "write after Close",
+			rejected: 1,
+			run: func(t *testing.T, h *sendHarness) {
+				require.NoError(t, h.close(t))
+				h.write(t, 1, 1400)
+			},
+		},
+		{
 			name: "packets of the MTU and larger",
 			run: func(t *testing.T, h *sendHarness) {
 				h.write(t, 1, defaultMTU)
@@ -398,10 +472,11 @@ func TestAsyncSendBuffers(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newSendHarness(t, tc.holdWrite, tc.holdICMP, tc.icmp)
-			before := queueFullDrops()
+			before, beforeClosed := queueFullDrops(), closedDrops()
 			tc.run(t, h)
-			h.check(t, tc.drops)
+			h.check(t, tc.drops, tc.rejected)
 			require.Equal(t, before+float64(tc.drops), queueFullDrops(), "queue full drops")
+			require.Equal(t, beforeClosed+float64(tc.rejected), closedDrops(), "drops after Close")
 		})
 	}
 }

@@ -42,11 +42,14 @@ type asyncSendConn struct {
 	addr    string // for logs/metrics
 	// state has closedBit after Close. Its other bits count the writers in WritePacket.
 	state atomic.Uint64
-	// stop closes after Close, when each writer that joined before Close has left.
+	// stop closes when the shutdown started and each writer that joined has left.
 	stop chan struct{}
 	done chan struct{}
+	// closeOnce closes the inner connection one time, and closeErr keeps its result.
+	closeOnce sync.Once
+	closeErr  error
 	// Only tests set these hooks. afterClosedCheck runs in WritePacket after the closed
-	// check, and closeWaits runs in shutdownSender when writers are in WritePacket.
+	// check, and closeWaits runs in stopSender when writers are in WritePacket.
 	afterClosedCheck func()
 	closeWaits       func()
 }
@@ -114,6 +117,7 @@ func (a *asyncSendConn) WritePacket(pkt []byte) ([]byte, error) {
 	for {
 		state := a.state.Load()
 		if state&closedBit != 0 {
+			metrics.TunnelPacketsDropped.WithLabelValues("async_send_closed").Inc()
 			return nil, nil
 		}
 		if a.state.CompareAndSwap(state, state+1) {
@@ -143,11 +147,13 @@ func (a *asyncSendConn) WritePacket(pkt []byte) ([]byte, error) {
 	}
 }
 
-// Close stops the sender goroutine (draining any queued packets) and then
-// closes the underlying connection. Safe to call multiple times.
+// Close stops the sender and closes the inner connection one time before it waits for the
+// sender, so a blocked inner write can return. It is safe to call Close more than one time.
 func (a *asyncSendConn) Close() error {
-	a.shutdownSender()
-	return a.Connection.Close()
+	a.stopSender()
+	a.closeOnce.Do(func() { a.closeErr = a.Connection.Close() })
+	<-a.done
+	return a.closeErr
 }
 
 // leave removes a writer from the count. The last writer out after Close closes stop.
@@ -160,6 +166,12 @@ func (a *asyncSendConn) leave() {
 // shutdownSender stops the sender goroutine but does not close the inner connection.
 // readFromConn uses it when the inner connection closes by itself.
 func (a *asyncSendConn) shutdownSender() {
+	a.stopSender()
+	<-a.done
+}
+
+// stopSender tells the sender to send the packets in the queue and then stop.
+func (a *asyncSendConn) stopSender() {
 	old := a.state.Or(closedBit)
 	if old&closedBit == 0 {
 		if old == 0 {
@@ -168,5 +180,4 @@ func (a *asyncSendConn) shutdownSender() {
 			a.closeWaits()
 		}
 	}
-	<-a.done
 }
