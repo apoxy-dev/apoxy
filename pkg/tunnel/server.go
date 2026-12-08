@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -42,7 +41,9 @@ import (
 	"github.com/apoxy-dev/apoxy/pkg/diag"
 	"github.com/apoxy-dev/apoxy/pkg/diag/protocol"
 	"github.com/apoxy-dev/apoxy/pkg/tlsmetrics"
+	"github.com/apoxy-dev/apoxy/pkg/tunnel/apilog"
 	"github.com/apoxy-dev/apoxy/pkg/tunnel/bfdl"
+	"github.com/apoxy-dev/apoxy/pkg/tunnel/connection"
 	"github.com/apoxy-dev/apoxy/pkg/tunnel/conntrack"
 	"github.com/apoxy-dev/apoxy/pkg/tunnel/metrics"
 	tunnet "github.com/apoxy-dev/apoxy/pkg/tunnel/net"
@@ -533,7 +534,7 @@ func (t *TunnelServer) Start(ctx context.Context) error {
 
 			g.Go(func() error {
 				if err := oneShotSrv.ServeQUICConn(conn); err != nil {
-					slog.Error("Failed to serve QUIC connection", slog.Any("error", err))
+					slog.Error("Failed to serve QUIC connection", connection.QUICCloseAttrs(err)...)
 				}
 				return nil
 			})
@@ -591,6 +592,16 @@ func removeAgentStatus(s *corev1alpha.TunnelNodeStatus, name string) {
 	}
 }
 
+// withFixedCause returns a context that ends with parent and has the cause context.Canceled.
+func withFixedCause(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
+	stop := context.AfterFunc(parent, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+	}
+}
+
 // defaultAgentStatusBackoff bounds a TunnelNode status write to about 3.5 seconds.
 var defaultAgentStatusBackoff = wait.Backoff{
 	Steps:    7,
@@ -611,13 +622,15 @@ func updateAgentStatus(
 	name string,
 	fn func(*corev1alpha.TunnelNodeStatus),
 ) error {
-	return retry.OnError(
+	var lastErr error
+	_ = retry.OnError(
 		backoff,
 		func(err error) bool {
 			// Retry unless the caller went away or the TunnelNode is gone.
 			return ctx.Err() == nil && !errors.Is(err, errTunnelNodeNotFound)
 		},
-		func() error {
+		func() (err error) {
+			defer func() { lastErr = err }()
 			upd := &corev1alpha.TunnelNode{}
 			if err := c.Get(ctx, types.NamespacedName{Name: name}, upd); apierrors.IsNotFound(err) {
 				return errTunnelNodeNotFound
@@ -633,6 +646,8 @@ func updateAgentStatus(
 			return nil
 		},
 	)
+	// Return the error of the last attempt, not the error from OnError.
+	return lastErr
 }
 
 // BFDServer returns the BFD server instance, or nil if BFD is not enabled.
@@ -830,7 +845,7 @@ func (t *TunnelServer) makeSingleConnectHandler(ctx context.Context, qConn connC
 
 		tunUID, err := uuid.Parse(strings.TrimPrefix(r.URL.Path, "/connect/"))
 		if err != nil {
-			slog.Error("Failed to parse UUID", slog.Any("error", err), slog.String("remote", r.RemoteAddr))
+			slog.Error("Failed to parse the tunnel UUID in the connect path", slog.String("remote", r.RemoteAddr))
 			rejectConnect(w, r, http.StatusBadRequest)
 			return
 		}
@@ -846,9 +861,8 @@ func (t *TunnelServer) makeSingleConnectHandler(ctx context.Context, qConn connC
 		metrics.TunnelConnectionRequests.Inc()
 
 		logger := slog.With(slog.String("tunUUID", tunUID.String()))
-		// The query has the token of the agent, so log only the path.
 		logger.Info("Received connection request",
-			slog.String("path", r.URL.Path),
+			slog.String("path", "/connect/"+tunUID.String()),
 			slog.String("remote", r.RemoteAddr))
 
 		query := r.URL.Query()
@@ -919,12 +933,7 @@ func (t *TunnelServer) makeSingleConnectHandler(ctx context.Context, qConn connC
 		agentProcID := agentProcessID(query)
 		releaseSlot, admitted := t.agentSlots.tryAcquire(tunUID.String(), agentProcID, cid, query)
 		if !admitted {
-			// Log the attempt only when it parses, so that no raw query text is logged.
-			attrs := []any{slog.String("agentProcessID", agentProcID)}
-			if attempt, err := strconv.Atoi(query.Get(QueryParamConnAttempt)); err == nil {
-				attrs = append(attrs, slog.Int("attempt", attempt))
-			}
-			logger.Info("Rejecting connection: agent already connected to this server", attrs...)
+			logger.Info("Rejecting connection: agent already connected to this server")
 			metrics.TunnelConnectionFailures.WithLabelValues("agent_conn_exists").Inc()
 			w.Header().Set(HeaderRejectReason, RejectReasonAgentConnExists)
 			rejectConnect(w, r, http.StatusConflict)
@@ -978,10 +987,13 @@ func (t *TunnelServer) makeSingleConnectHandler(ctx context.Context, qConn connC
 		if len(t.options.extAddrs) > 0 && t.options.extAddrs[0].IsValid() {
 			agent.PrivateAddress = t.options.extAddrs[0].Addr().String()
 		}
-		if err := updateAgentStatus(r.Context(), clusterClient, t.statusBackoff, tn.Name, func(s *corev1alpha.TunnelNodeStatus) {
+		writeCtx, cancelWrite := withFixedCause(r.Context())
+		err = updateAgentStatus(writeCtx, clusterClient, t.statusBackoff, tn.Name, func(s *corev1alpha.TunnelNodeStatus) {
 			upsertAgentStatus(s, agent)
-		}); err != nil {
-			logger.Error("Failed to add the agent to the tunnel node status", slog.Any("error", err))
+		})
+		cancelWrite()
+		if err != nil {
+			logger.Error("Failed to add the agent to the tunnel node status", apilog.WriteErrorAttrs(err)...)
 			metrics.TunnelConnectionFailures.WithLabelValues("agent_status").Inc()
 			rejectConnect(w, r, http.StatusServiceUnavailable)
 			return
@@ -1008,7 +1020,7 @@ func (t *TunnelServer) makeSingleConnectHandler(ctx context.Context, qConn connC
 			if err := updateAgentStatus(context.Background(), clusterClient, t.statusBackoff, tn.Name, func(s *corev1alpha.TunnelNodeStatus) {
 				removeAgentStatus(s, cid)
 			}); err != nil {
-				logger.Error("Failed to remove the agent from the tunnel node status", slog.Any("error", err))
+				logger.Error("Failed to remove the agent from the tunnel node status", apilog.WriteErrorAttrs(err)...)
 			}
 			rejectConnect(w, r, http.StatusInternalServerError)
 			return
@@ -1090,7 +1102,7 @@ func (t *TunnelServer) makeSingleConnectHandler(ctx context.Context, qConn connC
 		if err := updateAgentStatus(context.Background(), clusterClient, t.statusBackoff, tn.Name, func(s *corev1alpha.TunnelNodeStatus) {
 			removeAgentStatus(s, agent.Name)
 		}); err != nil {
-			logger.Error("Failed to remove the agent from the tunnel node status", slog.Any("error", err))
+			logger.Error("Failed to remove the agent from the tunnel node status", apilog.WriteErrorAttrs(err)...)
 		}
 
 		logger.Info("Agent disconnected")
@@ -1132,9 +1144,7 @@ func (t *TunnelServer) handleMetricsPush(w http.ResponseWriter, r *http.Request,
 			http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
 			return
 		}
-		slog.Warn("Failed to parse pushed metrics",
-			slog.String("conn_id", id),
-			slog.Any("error", err))
+		slog.Warn("Failed to parse pushed metrics", slog.String("conn_id", id))
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -1361,7 +1371,7 @@ func (t *TunnelServer) ReconcileWithClient(ctx context.Context, c client.Client,
 		}
 
 		if err := t.setupConn(ctx, agent.Name, netip.PrefixFrom(addrv6, 96), addrv4); err != nil {
-			log.Error(err, "Failed to configure agent address")
+			log.Error(nil, "Failed to configure agent address", connection.QUICCloseAttrs(err)...)
 			metrics.TunnelConnectionFailures.WithLabelValues("address_configuration_failed").Inc()
 			continue
 		}

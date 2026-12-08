@@ -81,8 +81,7 @@ func (m *muxedConn) readFromConn(conn Connection, w *asyncSendConn) {
 
 			if isClosedErr {
 				slog.Info("Connection closed, removing from mux",
-					slog.String("src", w.addr),
-					slog.Any("error", err))
+					append([]any{slog.String("src", w.addr)}, QUICCloseAttrs(err)...)...)
 				metrics.TunnelPacketsReceivedErrors.WithLabelValues("read_closed").Inc()
 
 				m.removeOwned(conn, w)
@@ -96,7 +95,7 @@ func (m *muxedConn) readFromConn(conn Connection, w *asyncSendConn) {
 				return
 			}
 
-			slog.Error("Failed to read from connection", slog.Any("error", err))
+			slog.Error("Failed to read from connection", QUICCloseAttrs(err)...)
 			metrics.TunnelPacketsReceivedErrors.WithLabelValues("read_error").Inc()
 
 			m.packetBufferPool.Put(pkt)

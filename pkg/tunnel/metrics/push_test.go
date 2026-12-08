@@ -56,6 +56,16 @@ func TestDecodePush(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name:    "a body whose first line is empty braces is rejected",
+			body:    "{} 1\n",
+			wantErr: true,
+		},
+		{
+			name:    "a body with empty braces after a TYPE line is rejected",
+			body:    "# TYPE tunnel_relay_rtt_seconds gauge\n{} 1\n",
+			wantErr: true,
+		},
+		{
 			name:       "a body of exactly the cap is accepted",
 			body:       exactlyAtCapBody(t),
 			wantFamily: "tunnel_relay_rtt_seconds",

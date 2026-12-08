@@ -19,8 +19,7 @@ import (
 // hex characters of a container ID (agents before v0.21.0 send all 64).
 var agentProcessIDPattern = regexp.MustCompile(`^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32}|[0-9a-f]{64})$`)
 
-// agentProcessID returns the agent process ID of a connect query. It returns "" for other
-// text, because the ID goes to logs and metric labels.
+// agentProcessID returns the agent process ID of a connect query, or "" for other text.
 func agentProcessID(query url.Values) string {
 	id := query.Get(metrics.QueryParamAgentProcessID)
 	if !agentProcessIDPattern.MatchString(id) {

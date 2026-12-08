@@ -1017,7 +1017,7 @@ func (a *connProc) pathLost(c *checkProc) {
 	a.w.chainThen(func(error) {})
 	a.jobs = append(a.jobs, keyJob{op: opRevoke})
 	a.runJobs()
-	slog.Info("PSP path to an agent stopped; changed its connection from PSP mode to QUIC mode", "vpc", a.l.vpc.UID, "agent", a.s.agent.name)
+	slog.Info("PSP path to an agent stopped; changed its connection from PSP mode to QUIC mode", "vpc", a.l.vpc.UID, "agent", a.l.subject)
 }
 
 // changed loads the values of V that changed.

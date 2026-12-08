@@ -232,6 +232,8 @@ type envOpts struct {
 	// mesh makes the relay a mesh member, with its name id and the certificates of ca.
 	mesh     bool
 	snapshot func() []byte
+	// verify checks the certificate of the other relay; nil uses verifyRelay.
+	verify relay.MeshVerify
 	// dataSend wraps the data socket for the packets that the data plane sends.
 	dataSend func(net.PacketConn) net.PacketConn
 	// quicSend wraps the QUIC socket of the agent connections and the mesh sessions.
@@ -300,9 +302,13 @@ func newEnvWith(t testing.TB, o envOpts) *env {
 	}
 	tr := &quic.Transport{Conn: qconn}
 	if o.mesh {
+		verify := o.verify
+		if verify == nil {
+			verify = verifyRelay(ca)
+		}
 		require.NoError(t, e.r.SetMesh(o.id, relay.MeshConfig{
 			TLS:      &tls.Config{Certificates: []tls.Certificate{*cert}, InsecureSkipVerify: true},
-			Verify:   verifyRelay(ca),
+			Verify:   verify,
 			Snapshot: o.snapshot,
 		}, tr, &quic.Config{EnableDatagrams: true}))
 		e.r.OnMeshChange(func(c relay.MeshChange) { e.changes <- c })

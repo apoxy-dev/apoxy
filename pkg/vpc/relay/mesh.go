@@ -358,7 +358,7 @@ func pspSocket(host string, port uint32, dialed netip.Addr) (netip.AddrPort, err
 	}
 	ip, err := netip.ParseAddr(host)
 	if err != nil {
-		return netip.AddrPort{}, fmt.Errorf("data host %q is not an IP address", host)
+		return netip.AddrPort{}, errors.New("data host is not an IP address")
 	}
 	return netip.AddrPortFrom(ip.Unmap(), uint16(port)), nil
 }
@@ -381,17 +381,22 @@ func (s meshServer) Open(ctx context.Context, req *dpv1.MeshOpenRequest) (*dpv1.
 	}
 	r, m := s.r, s.r.mesh
 	name, from := req.GetName(), addrPort(c.qc.RemoteAddr())
-	// The other relay gets msg as the close reason. detail stays in the log.
-	refuse := func(code dpv1.MeshCloseCode, status rpc.Code, msg string, detail ...any) error {
-		slog.Info("Refused mesh session", append([]any{"relay", name, "remote", from, "reason", msg}, detail...)...)
+	verified := false
+	// refuse closes the session with msg and logs the relay name only after the certificate check.
+	refuse := func(code dpv1.MeshCloseCode, status rpc.Code, msg string) error {
+		attrs := []any{"remote", from, "reason", msg}
+		if verified {
+			attrs = append(attrs, "relay", name)
+		}
+		slog.Info("Refused mesh session", attrs...)
 		c.close(code, msg)
 		return rpc.Errorf(status, "%s", msg)
 	}
-	// The certificate check is first, so that only a relay with a good certificate learns which
-	// names are members.
+	// The certificate check comes before the member checks.
 	if err := m.cfg.Verify(c.qc.ConnectionState().TLS.PeerCertificates, name, from); err != nil {
-		return nil, refuse(dpv1.MeshCloseCode_MESH_CLOSE_CODE_NOT_MEMBER, rpc.PermissionDenied, "relay certificate rejected", "error", err)
+		return nil, refuse(dpv1.MeshCloseCode_MESH_CLOSE_CODE_NOT_MEMBER, rpc.PermissionDenied, "relay certificate rejected")
 	}
+	verified = true
 	// One session for two relays: only the relay with the lower name dials.
 	if name >= m.name {
 		return nil, refuse(dpv1.MeshCloseCode_MESH_CLOSE_CODE_UNSPECIFIED, rpc.FailedPrecondition, "the relay with the lower name dials the mesh session")
@@ -430,8 +435,10 @@ func (r *Router) openRequest() *dpv1.MeshOpenRequest {
 }
 
 var (
-	errNotMember   = errors.New("relay is not a member")
-	errMeshStopped = errors.New("relay stops")
+	errNotMember    = errors.New("relay is not a member")
+	errMeshStopped  = errors.New("relay stops")
+	errCertRejected = errors.New("relay certificate rejected")
+	errOtherRelay   = errors.New("relay is not the member that this relay dialed")
 )
 
 // Presence gives an incoming Presence call of a tenant to the M of the session. The first message
@@ -864,7 +871,7 @@ func (r *Router) fetched(c *mChild, m mFetched) {
 		run.reply <- fetchResult{data: m.data, from: c.name}
 		return
 	}
-	slog.Debug("Failed to fetch the snapshot of a mesh member", "relay", c.name, "error", m.err)
+	slog.Debug("Failed to fetch the snapshot of a mesh member", append([]any{"relay", c.name}, callErrorAttrs(m.err)...)...)
 	if len(run.names) > 0 && run.names[0] == c.name {
 		run.names = run.names[1:]
 	}

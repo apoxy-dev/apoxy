@@ -55,14 +55,13 @@ var refusalReasons = []string{
 	reasonExpired, reasonUnknownCA, reasonBadChain, reasonRevoked,
 }
 
-// certRefusal is the error of an agent cert that fails the check. Error and Unwrap give the cause.
+// certRefusal is the error of an agent cert that fails the check; Unwrap gives the cause.
 type certRefusal struct {
 	reason string
-	id     identity.ID // The ID of the SAN. Zero when the cert has no agent ID.
 	err    error
 }
 
-func (e *certRefusal) Error() string { return e.err.Error() }
+func (e *certRefusal) Error() string { return "agent cert refused: " + e.reason }
 func (e *certRefusal) Unwrap() error { return e.err }
 
 // checkCert checks the agent cert chain (leaf first) at now: the agent CA of the SAN project, an
@@ -75,33 +74,33 @@ func checkCert(trust Trust, chain []*x509.Certificate, now time.Time) (identity.
 // checkCertList is checkCert that also returns the revocation list of the check. Its error is a
 // *certRefusal.
 func checkCertList(trust Trust, chain []*x509.Certificate, now time.Time) (identity.ID, []vpcv1alpha1.RevokedAgent, error) {
-	refuse := func(reason string, id identity.ID, err error) (identity.ID, []vpcv1alpha1.RevokedAgent, error) {
-		return identity.ID{}, nil, &certRefusal{reason: reason, id: id, err: err}
+	refuse := func(reason string, err error) (identity.ID, []vpcv1alpha1.RevokedAgent, error) {
+		return identity.ID{}, nil, &certRefusal{reason: reason, err: err}
 	}
 	if trust == nil {
-		return refuse(reasonNoTrust, identity.ID{}, errors.New("relay has no trust data"))
+		return refuse(reasonNoTrust, errors.New("relay has no trust data"))
 	}
 	if len(chain) == 0 {
-		return refuse(reasonNoCert, identity.ID{}, errors.New("no agent cert"))
+		return refuse(reasonNoCert, errors.New("no agent cert"))
 	}
 	// The SAN only selects the CA and the revocation list here. Verify checks it.
 	san, err := identity.IDFromCert(chain[0])
 	if err != nil {
-		return refuse(reasonBadSAN, identity.ID{}, err)
+		return refuse(reasonBadSAN, err)
 	}
 	roots, err := trust.AgentCA(san.Project)
 	if errors.Is(err, identity.ErrWrongProject) {
-		return refuse(reasonBadSAN, san, err)
+		return refuse(reasonBadSAN, err)
 	}
 	if err != nil {
-		return refuse(reasonNoAgentCA, san, fmt.Errorf("no agent CA: %w", err))
+		return refuse(reasonNoAgentCA, fmt.Errorf("no agent CA: %w", err))
 	}
 	revoked, err := trust.Revoked(san.Project, san.VPC)
 	if errors.Is(err, identity.ErrWrongVPC) || errors.Is(err, identity.ErrWrongProject) {
-		return refuse(reasonBadSAN, san, err)
+		return refuse(reasonBadSAN, err)
 	}
 	if err != nil {
-		return refuse(reasonNoRevocationList, san, fmt.Errorf("no revocation list: %w", err))
+		return refuse(reasonNoRevocationList, fmt.Errorf("no revocation list: %w", err))
 	}
 	id, err := identity.Verify(chain, identity.VerifyOptions{
 		Roots:   roots,
@@ -111,7 +110,7 @@ func checkCertList(trust Trust, chain []*x509.Certificate, now time.Time) (ident
 		Now:     now,
 	})
 	if err != nil {
-		return identity.ID{}, revoked, &certRefusal{reason: verifyReason(err), id: san, err: err}
+		return identity.ID{}, revoked, &certRefusal{reason: verifyReason(err), err: err}
 	}
 	return id, revoked, nil
 }
@@ -217,10 +216,5 @@ func refused(err error, now time.Time) {
 	if !ok {
 		return
 	}
-	var id identity.ID
-	if refusal != nil {
-		id = refusal.id
-	}
-	slog.Info("Refused the cert of an agent in a handshake", "reason", reason, "project", id.Project, "vpc", id.VPC,
-		"agent", id.Agent, "error", err, "unlogged", unlogged)
+	slog.Info("Refused the cert of an agent in a handshake", "reason", reason, "unlogged", unlogged)
 }

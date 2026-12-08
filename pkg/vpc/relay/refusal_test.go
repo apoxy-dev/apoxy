@@ -3,9 +3,17 @@
 package relay
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
+	"log"
 	"log/slog"
+	"math/big"
+	"net/url"
 	"sync"
 	"testing"
 	"time"
@@ -16,6 +24,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	vpcv1alpha1 "github.com/apoxy-dev/apoxy/api/vpc/v1alpha1"
+	"github.com/apoxy-dev/apoxy/pkg/vpc/identity"
 	"github.com/apoxy-dev/apoxy/pkg/vpc/rpc"
 )
 
@@ -75,6 +85,138 @@ func TestRefusalLog(t *testing.T) {
 		line, unlogged := l.take(s.reason, t0.Add(s.at))
 		assert.Equal(t, s.line, line, "a line for %s at %v", s.reason, s.at)
 		assert.Equal(t, s.unlogged, unlogged, "the refusals of %s with no line before %v", s.reason, s.at)
+	}
+}
+
+// poolTrust is a Trust with one agent CA pool for all tenants and no revoked agents.
+type poolTrust struct{ pool *x509.CertPool }
+
+func (tr poolTrust) AgentCA(string) (*x509.CertPool, error) { return tr.pool, nil }
+
+func (poolTrust) Revoked(string, string) ([]vpcv1alpha1.RevokedAgent, error) { return nil, nil }
+
+// captureRefusalLogs sends the default slog lines to a buffer and clears the refusal log limit.
+func captureRefusalLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	prev, prevOut, prevFlags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	refusals.mu.Lock()
+	prevLast, prevHeld := refusals.last, refusals.held
+	refusals.last, refusals.held = nil, nil
+	refusals.mu.Unlock()
+	t.Cleanup(func() {
+		slog.SetDefault(prev)
+		log.SetOutput(prevOut)
+		log.SetFlags(prevFlags)
+		refusals.mu.Lock()
+		refusals.last, refusals.held = prevLast, prevHeld
+		refusals.mu.Unlock()
+	})
+	return &buf
+}
+
+// unverifiedChain returns an agent leaf and an intermediate named issuer that did not sign the leaf.
+func unverifiedChain(t *testing.T, id identity.ID, cn, issuer string) []*x509.Certificate {
+	t.Helper()
+	interKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	leafKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	now := time.Now()
+	interTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: issuer},
+		NotBefore:             now.Add(-time.Minute),
+		NotAfter:              now.Add(time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	interDER, err := x509.CreateCertificate(rand.Reader, interTmpl, interTmpl, &interKey.PublicKey, interKey)
+	require.NoError(t, err)
+	leafTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: cn},
+		URIs:         []*url.URL{id.URI()},
+		NotBefore:    now.Add(-time.Minute),
+		NotAfter:     now.Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, &x509.Certificate{Subject: interTmpl.Subject},
+		&leafKey.PublicKey, leafKey)
+	require.NoError(t, err)
+	leaf, err := x509.ParseCertificate(leafDER)
+	require.NoError(t, err)
+	inter, err := x509.ParseCertificate(interDER)
+	require.NoError(t, err)
+	return []*x509.Certificate{leaf, inter}
+}
+
+// TestRefusalLogHasNoCertText checks the log and the error of a refused agent cert.
+func TestRefusalLogHasNoCertText(t *testing.T) {
+	const queryMarker = "fake-query-value-for-log-test"
+	queryURI, err := url.Parse("spiffe://tenant-a/vpc/vpc-a/agent/agent-a?token=" + queryMarker)
+	require.NoError(t, err)
+	agentID := identity.ID{
+		Project: "fake-tenant-for-log-test",
+		VPC:     "fake-vpc-for-log-test",
+		Agent:   "fake-agent-for-log-test",
+	}
+	const (
+		leafMarker   = "fake-leaf-subject-for-log-test"
+		issuerMarker = "fake-issuer-subject-for-log-test"
+	)
+
+	cases := []struct {
+		name   string
+		trust  Trust
+		chain  func(t *testing.T) []*x509.Certificate
+		reason string
+		hidden []string
+		// cause reports whether the error still wraps the cause of the refusal.
+		cause func(err error) bool
+	}{
+		{
+			name:  "a cert whose URI is not an agent ID",
+			trust: poolTrust{},
+			chain: func(*testing.T) []*x509.Certificate {
+				return []*x509.Certificate{{URIs: []*url.URL{queryURI}}}
+			},
+			reason: reasonBadSAN,
+			hidden: []string{queryMarker},
+			cause:  func(err error) bool { return errors.Unwrap(err) != nil },
+		},
+		{
+			name:  "a cert with a well-formed agent ID on a chain that does not verify",
+			trust: poolTrust{pool: x509.NewCertPool()},
+			chain: func(t *testing.T) []*x509.Certificate {
+				return unverifiedChain(t, agentID, leafMarker, issuerMarker)
+			},
+			reason: reasonUnknownCA,
+			hidden: []string{agentID.Project, agentID.VPC, agentID.Agent, leafMarker, issuerMarker},
+			cause: func(err error) bool {
+				var unknown x509.UnknownAuthorityError
+				return errors.As(err, &unknown)
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			buf := captureRefusalLogs(t)
+			now := time.Now()
+			_, err := checkCert(tc.trust, tc.chain(t), now)
+			require.Error(t, err)
+			refused(err, now)
+			assert.Contains(t, err.Error(), tc.reason)
+			assert.True(t, tc.cause(err), "the error wraps the cause")
+			assert.Contains(t, buf.String(), "reason="+tc.reason)
+			for _, hidden := range tc.hidden {
+				assert.NotContains(t, err.Error(), hidden)
+				assert.NotContains(t, buf.String(), hidden)
+			}
+		})
 	}
 }
 

@@ -99,7 +99,7 @@ func (a *asyncSendConn) send(buf *[]byte) {
 	icmp, err := a.Connection.WritePacket(pkt[:len(pkt):len(pkt)])
 	if err != nil {
 		slog.Debug("async send: WritePacket failed",
-			slog.String("addr", a.addr), slog.Any("error", err))
+			append([]any{slog.String("addr", a.addr)}, QUICCloseAttrs(err)...)...)
 		metrics.TunnelPacketsSentErrors.WithLabelValues("async_write").Inc()
 	}
 	if len(icmp) > 0 && a.onICMP != nil {

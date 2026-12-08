@@ -135,7 +135,7 @@ func (srv *Server) newLink(qc *quic.Conn) (*link, error) {
 	now := time.Now()
 	id, err := checkCert(srv.R.cfg.Trust, tc.PeerCertificates, now)
 	if err != nil {
-		return nil, fmt.Errorf("agent cert rejected: %w", err)
+		return nil, err
 	}
 	probe, err := p2p.NewProbeKeys(tc)
 	if err != nil {
@@ -195,7 +195,7 @@ func (srv *Server) Session(ctx context.Context, st sessionStream) error {
 	}
 	if err := dpv1.CheckRevision("agent", hello.GetVersion(), srv.R.ver.GetMinRevision()); err != nil {
 		slog.Info("Refused the Session call of an old agent", "agent", l.subject, "revision", hello.GetVersion().GetRevision(),
-			"min_revision", srv.R.ver.GetMinRevision(), "build", buildLabel(hello.GetVersion().GetBuild()))
+			"min_revision", srv.R.ver.GetMinRevision())
 		l.close(dpv1.RelayCloseCode_RELAY_CLOSE_CODE_UPGRADE, err.Error())
 		return rpc.Errorf(rpc.FailedPrecondition, "%v", err)
 	}
@@ -243,7 +243,7 @@ func (srv *Server) Rekey(ctx context.Context, in *dpv1.KeysRequest) (*dpv1.KeysR
 	if err != nil {
 		code := keyCallFailed(rekeyCall, err)
 		if ok, unlogged := rekeyFailures.take(code, time.Now()); ok {
-			slog.Warn("Failed to apply the key change of an agent", "code", code, "error", err, "unlogged", unlogged)
+			slog.Warn("Failed to apply the key change of an agent", "code", code, "unlogged", unlogged)
 		}
 		return nil, err
 	}

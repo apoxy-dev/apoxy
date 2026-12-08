@@ -180,9 +180,9 @@ func (c *ReexportCollector) collectResult(
 		for _, m := range family.Metric {
 			pm, err := c.toPrometheusMetric(prefixedName, family.GetType(), m, targetValues)
 			if err != nil {
-				slog.Debug("Skipping metric",
-					slog.String("name", prefixedName),
-					slog.Any("error", err),
+				slog.Debug("Skipping a pushed metric that is not valid",
+					slog.String("conn_id", result.Target.ConnID),
+					slog.String("reason", "invalid_metric"),
 				)
 				continue
 			}

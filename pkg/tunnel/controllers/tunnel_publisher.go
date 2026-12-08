@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	vpcv1alpha1 "github.com/apoxy-dev/apoxy/api/vpc/v1alpha1"
+	"github.com/apoxy-dev/apoxy/pkg/tunnel/apilog"
 	"github.com/apoxy-dev/apoxy/pkg/tunnel/ipalloc"
 	"github.com/apoxy-dev/apoxy/pkg/tunnel/metrics"
 	tunnet "github.com/apoxy-dev/apoxy/pkg/tunnel/net"
@@ -600,7 +601,7 @@ func (p *TunnelPublisher) syncDue(ctx context.Context, create bool, syncs *sync.
 				slog.Debug("Tunnel delete waits for finalizers; retrying", slog.String("tunnel", id))
 			default:
 				slog.Warn("Failed to write Tunnel; retrying",
-					slog.String("tunnel", id), slog.Any("error", err))
+					append([]any{slog.String("tunnel", id)}, apilog.WriteErrorAttrs(err)...)...)
 			}
 		}()
 	}

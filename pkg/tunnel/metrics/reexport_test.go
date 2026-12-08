@@ -1,7 +1,10 @@
 package metrics
 
 import (
+	"bytes"
 	"fmt"
+	"log"
+	"log/slog"
 	"maps"
 	"strings"
 	"testing"
@@ -624,4 +627,46 @@ func TestMetricsStore_SnapshotIsNotChangedByPush(t *testing.T) {
 	assert.NotContains(t, snapshot[0].Families, "tunnel_second")
 	assert.Contains(t, store.Snapshot()[0].Families, "tunnel_second",
 		"a later copy sees the newer push")
+}
+
+// TestReexportCollector_SkipLogHasNoPushedText checks the log of a pushed metric that the collector skips.
+func TestReexportCollector_SkipLogHasNoPushedText(t *testing.T) {
+	const (
+		fakeFamilyName = "tunnel_fake_family_for_log_test"
+		fakeLabelValue = "fake-label-value-for-log-test"
+	)
+	var buf bytes.Buffer
+	prev, prevOut, prevFlags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() {
+		slog.SetDefault(prev)
+		log.SetOutput(prevOut)
+		log.SetFlags(prevFlags)
+	})
+
+	store := NewMetricsStore()
+	store.Register(StoreTarget{ConnID: "conn-1", TunnelNode: "node-1"})
+	store.Push("conn-1", map[string]*dto.MetricFamily{
+		fakeFamilyName: fakeFamily(fakeFamilyName, dto.MetricType_GAUGE, 1, [2]string{labelConnID, fakeLabelValue}),
+	})
+
+	ch := make(chan prometheus.Metric, 10)
+	NewReexportCollector(store).Collect(ch)
+	close(ch)
+	for metric := range ch {
+		assert.NotContains(t, metric.Desc().String(), fakeFamilyName, "the skipped metric is not collected")
+	}
+
+	out := buf.String()
+	var skipLine string
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, `msg="Skipping a pushed metric that is not valid"`) {
+			skipLine = line
+		}
+	}
+	require.NotEmpty(t, skipLine, "the skip is logged")
+	assert.Contains(t, skipLine, "conn_id=conn-1")
+	assert.Contains(t, skipLine, "reason=invalid_metric")
+	assert.NotContains(t, out, fakeFamilyName)
+	assert.NotContains(t, out, fakeLabelValue)
 }

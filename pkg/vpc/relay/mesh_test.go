@@ -3,10 +3,17 @@
 package relay_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
+	"fmt"
 	"io"
+	"log"
+	"log/slog"
 	"net"
+	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -783,6 +790,135 @@ func TestMeshVPCAfterRecords(t *testing.T) {
 			}, wait, 50*time.Millisecond)
 			w.attachIn(refB)
 			assert.Equal(t, origin, w.waitRoute("fd00:b::/64", true).GetOrigin())
+		})
+	}
+}
+
+// logBuffer is a log buffer that is safe for concurrent writes and reads.
+type logBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (lb *logBuffer) Write(data []byte) (int, error) {
+	lb.mu.Lock()
+	defer lb.mu.Unlock()
+	return lb.buf.Write(data)
+}
+
+func (lb *logBuffer) String() string {
+	lb.mu.Lock()
+	defer lb.mu.Unlock()
+	return lb.buf.String()
+}
+
+// openAnswer is a mesh server that answers Open with name.
+type openAnswer struct {
+	dpv1.UnimplementedMeshServer
+	name string
+	port uint32
+}
+
+func (a openAnswer) Open(context.Context, *dpv1.MeshOpenRequest) (*dpv1.MeshOpenResponse, error) {
+	return &dpv1.MeshOpenResponse{
+		Version: dpv1.LocalVersion("fake"), Name: a.name, Relay: &dpv1.RelayRef{Id: a.name}, PspPort: a.port,
+	}, nil
+}
+
+// serveOpen serves the mesh calls on qc and answers Open with name.
+func serveOpen(qc *quic.Conn, name string) {
+	mux := rpc.NewMux()
+	dpv1.RegisterMeshServer(mux, openAnswer{name: name, port: uint32(qc.LocalAddr().(*net.UDPAddr).Port)})
+	go func() { _ = rpc.NewConn(qc, mux).Serve(context.Background()) }()
+}
+
+// TestMeshDialLogHasNoPeerText checks the logs of a mesh session that relay-1 dials and that fails or ends.
+func TestMeshDialLogHasNoPeerText(t *testing.T) {
+	const marker = "fake-peer-text-for-log-test"
+	cases := []struct {
+		name   string
+		verify relay.MeshVerify
+		serve  func(qc *quic.Conn, e *env)
+		want   string
+	}{
+		{
+			name: "a certificate check that fails",
+			verify: func([]*x509.Certificate, string, netip.AddrPort) error {
+				return fmt.Errorf("x509: certificate is valid for %s, not relay-2", marker)
+			},
+			serve: func(*quic.Conn, *env) {},
+			want:  `msg="Failed to open mesh session" relay=relay-2`,
+		},
+		{
+			name: "a peer that closes the connection during Open",
+			serve: func(qc *quic.Conn, _ *env) {
+				ctx, cancel := context.WithTimeout(context.Background(), wait)
+				defer cancel()
+				_, _ = qc.AcceptStream(ctx)
+				_ = qc.CloseWithError(quic.ApplicationErrorCode(dpv1.MeshCloseCode_MESH_CLOSE_CODE_NOT_MEMBER), marker)
+			},
+			want: `msg="Failed to open mesh session" relay=relay-2`,
+		},
+		{
+			name:  "a peer that answers Open with another name",
+			serve: func(qc *quic.Conn, _ *env) { serveOpen(qc, marker) },
+			want:  `error="relay is not the member that this relay dialed"`,
+		},
+		{
+			name: "a peer that closes an open session",
+			serve: func(qc *quic.Conn, e *env) {
+				serveOpen(qc, "relay-2")
+				select {
+				case <-e.changes:
+				case <-time.After(wait):
+				}
+				_ = qc.CloseWithError(0, marker)
+			},
+			want: `msg="Closed mesh session" relay=relay-2 type=application code=0 remote=true`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ca, err := vpctest.NewCA()
+			require.NoError(t, err)
+			e := newEnvWith(t, envOpts{id: "relay-1", ca: ca, mesh: true, verify: tc.verify})
+
+			cert, err := ca.RelayCert("relay-2")
+			require.NoError(t, err)
+			udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			require.NoError(t, err)
+			tr := &quic.Transport{Conn: udp}
+			ln, err := tr.Listen(&tls.Config{Certificates: []tls.Certificate{*cert}, NextProtos: []string{dpv1.ALPNMesh}},
+				&quic.Config{EnableDatagrams: true})
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				_ = ln.Close()
+				_ = tr.Close()
+				_ = udp.Close()
+			})
+			go func() {
+				for {
+					qc, err := ln.Accept(context.Background())
+					if err != nil {
+						return
+					}
+					go tc.serve(qc, e)
+				}
+			}()
+
+			logs := &logBuffer{}
+			prev, prevOut, prevFlags := slog.Default(), log.Writer(), log.Flags()
+			slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+			t.Cleanup(func() {
+				slog.SetDefault(prev)
+				log.SetOutput(prevOut)
+				log.SetFlags(prevFlags)
+			})
+
+			e.r.SetMembers([]relay.MeshMember{{Name: "relay-2", Addr: udp.LocalAddr().(*net.UDPAddr).AddrPort()}})
+			require.Eventually(t, func() bool { return strings.Contains(logs.String(), tc.want) },
+				wait, 20*time.Millisecond, "no log line with %q", tc.want)
+			assert.NotContains(t, logs.String(), marker)
 		})
 	}
 }

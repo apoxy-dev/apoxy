@@ -22,6 +22,7 @@ import (
 	"golang.org/x/time/rate"
 
 	vpcv1alpha1 "github.com/apoxy-dev/apoxy/api/vpc/v1alpha1"
+	"github.com/apoxy-dev/apoxy/pkg/tunnel/connection"
 	"github.com/apoxy-dev/apoxy/pkg/vpc/internal/proc"
 	"github.com/apoxy-dev/apoxy/pkg/vpc/relay/dp"
 	"github.com/apoxy-dev/apoxy/pkg/vpc/rpc"
@@ -522,6 +523,16 @@ func (m *mProc) dialed(e dialed) {
 	m.opening = startMS(m.r, m.box, newMeshConn(e.qc, m.r.mesh.mux, true), m.c.name, m.seq, msOpen{})
 }
 
+// callErrorAttrs returns the QUIC close attributes of a failed call to a peer, or its rpc code.
+func callErrorAttrs(err error) []any {
+	var appErr *quic.ApplicationError
+	var transportErr *quic.TransportError
+	if errors.As(err, &appErr) || errors.As(err, &transportErr) {
+		return connection.QUICCloseAttrs(err)
+	}
+	return []any{"code", rpc.CodeOf(err)}
+}
+
 // dialFailed waits before the next dial. The first failure after a session is a warning.
 func (m *mProc) dialFailed(err error) {
 	if m.ending {
@@ -530,10 +541,11 @@ func (m *mProc) dialFailed(err error) {
 	if err == nil {
 		err = errors.New("session ended before Open")
 	}
+	attrs := append([]any{"relay", m.c.name, "addr", m.c.addr}, connection.QUICCloseAttrs(err)...)
 	if m.wait.wait == 0 {
-		slog.Warn("Failed to open mesh session", "relay", m.c.name, "addr", m.c.addr, "error", err)
+		slog.Warn("Failed to open mesh session", attrs...)
 	} else {
-		slog.Debug("Failed to open mesh session", "relay", m.c.name, "addr", m.c.addr, "error", err)
+		slog.Debug("Failed to open mesh session", attrs...)
 	}
 	m.redialT = time.AfterFunc(m.wait.next(), func() { m.box.Send(redialEv{}) })
 }
@@ -900,9 +912,9 @@ func (m *mProc) keysFailed(err error) {
 		return
 	}
 	if m.kwait.wait == 0 {
-		slog.Warn("Failed to give trunk keys to a mesh member", "relay", m.c.name, "error", err)
+		slog.Warn("Failed to give trunk keys to a mesh member", append([]any{"relay", m.c.name}, callErrorAttrs(err)...)...)
 	} else {
-		slog.Debug("Failed to give trunk keys to a mesh member", "relay", m.c.name, "error", err)
+		slog.Debug("Failed to give trunk keys to a mesh member", append([]any{"relay", m.c.name}, callErrorAttrs(err)...)...)
 	}
 	m.kst, m.fresh = kWaiting, true
 	ms := m.ms
@@ -1127,7 +1139,8 @@ func (m *mProc) pEnded(e pEnded) {
 		return
 	}
 	if !e.stalled {
-		slog.Warn("Failed to send attachments to a mesh member", "relay", m.c.name, "tenant", p.tenant, "error", e.err)
+		slog.Warn("Failed to send attachments to a mesh member",
+			append([]any{"relay", m.c.name, "tenant", p.tenant}, callErrorAttrs(e.err)...)...)
 		m.failed[p.tenant] = true
 		return
 	}

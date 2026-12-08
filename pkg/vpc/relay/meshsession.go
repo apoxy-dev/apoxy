@@ -10,6 +10,7 @@ import (
 
 	"github.com/apoxy-dev/softpsp/keys"
 
+	"github.com/apoxy-dev/apoxy/pkg/tunnel/connection"
 	"github.com/apoxy-dev/apoxy/pkg/vpc/internal/proc"
 	"github.com/apoxy-dev/apoxy/pkg/vpc/rpc"
 	dpv1 "github.com/apoxy-dev/apoxy/proto/vpc/datapath/v1"
@@ -103,8 +104,11 @@ func (ms *msProc) run() {
 			ms.box.Send(msServed{})
 		}()
 		go func() {
-			open, err := ms.dialOpen()
+			open, end, err := ms.dialOpen()
 			ms.box.Send(msOpened{open: open, err: err})
+			if err != nil {
+				c.close(end.code, end.msg)
+			}
 		}()
 	} else {
 		ms.setUp()
@@ -126,14 +130,15 @@ func (ms *msProc) run() {
 		ms.refuse(e)
 	}
 	restart := false
-	if code, msg, remote := rpc.RemoteClose(c.qc, nil); remote {
+	if code, _, remote := rpc.RemoteClose(c.qc, nil); remote {
 		restart = dpv1.MeshCloseCode(code) == dpv1.MeshCloseCode_MESH_CLOSE_CODE_RESTART
 		if ms.err == nil {
-			ms.err = fmt.Errorf("relay closed the session with %v: %s", dpv1.MeshCloseCode(code), msg)
+			ms.err = fmt.Errorf("relay closed the session with %v", dpv1.MeshCloseCode(code))
 		}
 	}
 	if ms.up {
-		slog.Info("Closed mesh session", "relay", ms.name, "reason", context.Cause(c.qc.Context()))
+		slog.Info("Closed mesh session",
+			append([]any{"relay", ms.name}, connection.QUICCloseAttrs(context.Cause(c.qc.Context()))...)...)
 	}
 	ms.mbox.Send(msEnded{ms: ms, up: ms.up, restart: restart, err: ms.err})
 }
@@ -182,39 +187,34 @@ func (ms *msProc) refuse(e any) {
 	}
 }
 
-// dialOpen checks the certificate of the dialed member and calls Open. A failure closes the
-// connection.
-func (ms *msProc) dialOpen() (msOpen, error) {
+// dialOpen checks the certificate of the dialed member, calls Open, and returns the close of a failure.
+func (ms *msProc) dialOpen() (msOpen, msEnd, error) {
 	ctx, cancel := context.WithTimeout(ms.ctx, meshOpenTimeout)
 	defer cancel()
 	r, c := ms.r, ms.c
 	dialed := addrPort(c.qc.RemoteAddr())
 	if err := r.mesh.cfg.Verify(c.qc.ConnectionState().TLS.PeerCertificates, ms.name, dialed); err != nil {
-		c.close(dpv1.MeshCloseCode_MESH_CLOSE_CODE_NOT_MEMBER, "relay certificate rejected")
-		return msOpen{}, fmt.Errorf("relay certificate rejected: %w", err)
+		return msOpen{}, msEnd{code: dpv1.MeshCloseCode_MESH_CLOSE_CODE_NOT_MEMBER, msg: "relay certificate rejected"}, errCertRejected
 	}
 	res, err := c.client.Open(ctx, r.openRequest())
 	if err != nil {
-		if code, reason, ok := rpc.RemoteClose(c.qc, err); ok {
-			err = fmt.Errorf("relay closed the session with %v: %s", dpv1.MeshCloseCode(code), reason)
+		if code, _, ok := rpc.RemoteClose(c.qc, err); ok {
+			err = fmt.Errorf("open: relay closed the session with %v", dpv1.MeshCloseCode(code))
+		} else {
+			err = fmt.Errorf("open: call failed with code %v", rpc.CodeOf(err))
 		}
-		c.close(dpv1.MeshCloseCode_MESH_CLOSE_CODE_UNSPECIFIED, "")
-		return msOpen{}, fmt.Errorf("open: %w", err)
+		return msOpen{}, msEnd{code: dpv1.MeshCloseCode_MESH_CLOSE_CODE_UNSPECIFIED}, err
 	}
-	if got := res.GetName(); got != ms.name {
-		err := fmt.Errorf("relay %q is not the member %q that this relay dialed", got, ms.name)
-		c.close(dpv1.MeshCloseCode_MESH_CLOSE_CODE_NOT_MEMBER, err.Error())
-		return msOpen{}, err
+	if res.GetName() != ms.name {
+		return msOpen{}, msEnd{code: dpv1.MeshCloseCode_MESH_CLOSE_CODE_NOT_MEMBER, msg: errOtherRelay.Error()}, errOtherRelay
 	}
 	if err := r.checkRevision(res.GetVersion()); err != nil {
-		c.close(dpv1.MeshCloseCode_MESH_CLOSE_CODE_UPGRADE, err.Error())
-		return msOpen{}, err
+		return msOpen{}, msEnd{code: dpv1.MeshCloseCode_MESH_CLOSE_CODE_UPGRADE, msg: err.Error()}, err
 	}
 	// An empty host is the host that this relay dialed.
 	psp, err := pspSocket(res.GetPspHost(), res.GetPspPort(), dialed.Addr())
 	if err != nil {
-		c.close(dpv1.MeshCloseCode_MESH_CLOSE_CODE_UNSPECIFIED, err.Error())
-		return msOpen{}, err
+		return msOpen{}, msEnd{code: dpv1.MeshCloseCode_MESH_CLOSE_CODE_UNSPECIFIED, msg: err.Error()}, err
 	}
-	return msOpen{name: ms.name, ref: res.GetRelay(), ver: res.GetVersion(), psp: psp}, nil
+	return msOpen{name: ms.name, ref: res.GetRelay(), ver: res.GetVersion(), psp: psp}, msEnd{}, nil
 }

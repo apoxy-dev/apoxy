@@ -577,7 +577,7 @@ func (v *vpcProc) setState(a *aChild, state dpv1.AnnouncerState, reason string, 
 	}
 	v.sync(ps, now)
 	v.r.stateChanges[state].Add(1)
-	slog.Info("Changed the state of an agent connection", "vpc", v.c.key.UID, "agent", a.s.agent.name,
+	slog.Info("Changed the state of an agent connection", "vpc", v.c.key.UID, "agent", a.s.agent.id,
 		"relay", v.r.cfg.Relay.GetId(), "state", stateLabel(state), "reason", reason)
 }
 
