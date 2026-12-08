@@ -181,6 +181,21 @@ func ValidateAttachment(name string, labels map[string]string) error {
 	return nil
 }
 
+// AgentHello is a Session call of an agent that the relay accepted.
+type AgentHello struct {
+	VPC VPCKey
+	// Network is the name of the VPC network object.
+	Network string
+	// Identity is the SPIFFE ID in the agent cert.
+	Identity string
+	// Name is the agent name from Hello.
+	Name string
+	// Instance is the random ID of the agent process, from Hello.
+	Instance uint64
+	// At is the time of the accept.
+	At time.Time
+}
+
 // AttachmentStats is the identity and the counters of one attachment. The counters start at zero
 // at the attach and do not decrease.
 type AttachmentStats struct {

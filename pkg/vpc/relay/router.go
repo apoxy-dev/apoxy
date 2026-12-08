@@ -17,6 +17,7 @@ import (
 	"github.com/apoxy-dev/softpsp/keys"
 	pspwire "github.com/apoxy-dev/softpsp/psp"
 	p4 "github.com/p4lang/p4runtime/go/p4/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	vpcv1alpha1 "github.com/apoxy-dev/apoxy/api/vpc/v1alpha1"
 	"github.com/apoxy-dev/apoxy/build"
@@ -32,6 +33,8 @@ const (
 	tickInterval = time.Second
 	// maxPacketIns is the most PacketIns that wait for the root. The data plane drops the others.
 	maxPacketIns = 4096
+	// maxHelloWait is the most Hellos that wait for the host.
+	maxHelloWait = 4096
 	// maxCells and maxMeters are the sizes of the index pools: the cells counter has two indices
 	// for each cell, and the port meter has one index for each port.
 	maxCells  = 1 << 20
@@ -58,6 +61,10 @@ type Router struct {
 	// stateChanges counts the state changes of the connections with routes, by the new state.
 	stateChanges [numAnnouncerStates]atomic.Uint64
 	onEnd        atomic.Pointer[func(AttachmentStats)]
+	onHello      atomic.Pointer[func(AgentHello)]
+	// hellos has the Hellos that wait for onHello.
+	hellos   chan AgentHello
+	helloMax int
 	// mesh is set by SetMesh before Run. It is nil for a relay with no mesh.
 	mesh          *meshState
 	members       atomic.Pointer[[]MeshMember]
@@ -204,6 +211,7 @@ func NewRouter(cfg Config) (*Router, error) {
 	}
 	r := &Router{
 		cfg:      cfg,
+		helloMax: maxHelloWait,
 		ver:      dpv1.LocalVersion(build.BuildVersion),
 		box:      proc.NewMailbox(0),
 		pins:     proc.NewMailbox(maxPacketIns),
@@ -270,6 +278,9 @@ func (r *Router) Recheck(project string) { r.box.Send(recheckEv{project: project
 // OnAttachmentEnd sets the function that gets the last stats of an attachment. Set it before Run.
 func (r *Router) OnAttachmentEnd(fn func(AttachmentStats)) { r.onEnd.Store(&fn) }
 
+// OnAgentHello sets the function that gets the accepted Session calls in order.
+func (r *Router) OnAgentHello(fn func(AgentHello)) { r.onHello.Store(&fn) }
+
 // AttachmentStats returns the counters of each live attachment, sorted by ID. It returns nil when
 // the router does not run.
 func (r *Router) AttachmentStats() []AttachmentStats {
@@ -280,8 +291,20 @@ func (r *Router) AttachmentStats() []AttachmentStats {
 	return <-reply
 }
 
-// Run runs the root until ctx ends, then ends each V and waits for them and for the hook tasks.
+// Run runs the root until ctx ends, then waits for its processes and tasks.
 func (r *Router) Run(ctx context.Context) error {
+	r.hellos = make(chan AgentHello, r.helloMax)
+	sent := make(chan struct{})
+	go func() {
+		defer close(sent)
+		for h := range r.hellos {
+			(*r.onHello.Load())(h)
+		}
+	}()
+	defer func() {
+		close(r.hellos)
+		<-sent
+	}()
 	r.cfg.Target.OnPacketIn(func(p *p4.PacketIn) bool {
 		pin, ok := pinOf(p)
 		return !ok || r.pins.Send(pin)
@@ -675,6 +698,13 @@ func (r *Router) accept(e accepted) {
 		r.maybeForget(c)
 		e.res <- rpc.Errorf(rpc.Unavailable, "relay does not serve VPC %s/%s", e.l.vpc.Project, e.l.vpc.UID)
 		return
+	}
+	if name := e.hello.GetName(); r.onHello.Load() != nil && len(name) <= validation.DNS1123SubdomainMaxLength &&
+		ValidateAttachment(name, nil) == nil {
+		select {
+		case r.hellos <- AgentHello{VPC: e.l.vpc, Network: v.net.Name, Identity: e.l.subject, Name: name, Instance: e.hello.GetInstance(), At: time.Now()}:
+		default:
+		}
 	}
 	e.res <- nil
 }

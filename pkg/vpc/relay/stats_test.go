@@ -3,8 +3,10 @@
 package relay_test
 
 import (
+	"context"
 	"net"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -200,4 +202,143 @@ func TestAttachmentLostPackets(t *testing.T) {
 	assert.GreaterOrEqual(t, nextEnd.LostPackets, next2.LostPackets, "the end stats of the second attachment")
 	assert.Equal(t, first2.LostPackets-next2.LostPackets, firstEnd.LostPackets-nextEnd.LostPackets,
 		"the end stats count the same losses after the second attach")
+}
+
+// TestAgentHello checks the Hello of an accepted Session call with no attach.
+func TestAgentHello(t *testing.T) {
+	long := strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 61)
+	cases := []struct {
+		name, hello string
+		want        bool
+	}{
+		{name: "valid name", hello: "host-a", want: true},
+		{name: "valid name of 253 bytes", hello: long, want: true},
+		{name: "empty name", hello: ""},
+		{name: "name with capitals", hello: "Host-A"},
+		{name: "name above 253 bytes", hello: long + "d"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hellos := make(chan relay.AgentHello, 8)
+			e := newEnvWith(t, envOpts{hello: func(h relay.AgentHello) { hellos <- h }})
+			before := time.Now()
+			welcome(t, e, "agent-a", tc.hello, 0x0123456789abcdef)
+			welcome(t, e, "agent-b", "agent-b", 2)
+			got := readHellos(t, hellos, "agent-b")
+			if !tc.want {
+				require.Len(t, got, 1, "only the Hello with a valid name")
+				return
+			}
+			require.Len(t, got, 2)
+			assert.Equal(t, relay.AgentHello{
+				VPC: vpcKey, Network: "net-a", Identity: identity.ID{Project: project, VPC: vpcUID, Agent: "agent-a"}.String(),
+				Name: tc.hello, Instance: 0x0123456789abcdef, At: got[0].At,
+			}, got[0])
+			assert.False(t, got[0].At.Before(before), "the time of the accept")
+		})
+	}
+}
+
+// TestAgentHelloSlowHost checks the Hellos and the calls with a slow host.
+func TestAgentHelloSlowHost(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	hellos := make(chan relay.AgentHello, 8)
+	e := newEnvWith(t, envOpts{helloWait: 1, hello: func(h relay.AgentHello) {
+		if h.Name == "agent-1" {
+			close(started)
+			<-release
+		}
+		hellos <- h
+	}})
+	welcome(t, e, "agent-1", "agent-1", 1)
+	select {
+	case <-started:
+	case <-time.After(wait):
+		require.FailNow(t, "no Hello of agent-1")
+	}
+	before := time.Now()
+	ag := welcome(t, e, "agent-2", "agent-2", 2)
+	after := time.Now()
+	welcome(t, e, "agent-3", "agent-3", 3)
+	ctx, cancel := context.WithTimeout(t.Context(), wait)
+	defer cancel()
+	res, err := ag.rc.Attach(ctx, &dpv1.AttachRequest{Vpc: vpcRef, Name: "agent-2"})
+	require.NoError(t, err, "an attach while the host has a Hello")
+	_, err = ag.rc.Detach(ctx, &dpv1.DetachRequest{AttachmentId: res.GetAttachmentId()})
+	require.NoError(t, err, "a detach while the host has a Hello")
+	require.Eventually(t, func() bool { return e.addrs.isReleased(res.GetAttachmentId()) }, wait, 10*time.Millisecond,
+		"the release of the addresses while the host has a Hello")
+	unblock()
+	got := readHellos(t, hellos, "agent-2")
+	welcome(t, e, "agent-4", "agent-4", 4)
+	got = append(got, readHellos(t, hellos, "agent-4")...)
+	var names []string
+	for _, h := range got {
+		names = append(names, h.Name)
+	}
+	require.Equal(t, []string{"agent-1", "agent-2", "agent-4"}, names)
+	assert.False(t, got[1].At.Before(before), "the time of the accept")
+	assert.False(t, got[1].At.After(after), "the time of the accept, not of the delivery")
+}
+
+// TestAgentHelloRestart checks a Hello for each Session call of one agent cert.
+func TestAgentHelloRestart(t *testing.T) {
+	hellos := make(chan relay.AgentHello, 8)
+	e := newEnvWith(t, envOpts{hello: func(h relay.AgentHello) { hellos <- h }})
+	cred, err := e.ca.Credential(project, vpcUID, "agent-a", time.Hour)
+	require.NoError(t, err)
+	starts := []uint64{0, 1, 1, 2}
+	for _, instance := range starts {
+		ag, err := e.dialCred(t, "agent-a", cred)
+		require.NoError(t, err)
+		sendHello(t, ag, "host-a", instance)
+		require.NoError(t, ag.qc.CloseWithError(0, ""))
+	}
+	other, err := e.dialVPC(t, "vpc-b", "agent-b")
+	require.NoError(t, err)
+	h := hello(dpv1.Mode_MODE_QUIC)
+	h.Name = "agent-b"
+	require.ErrorContains(t, firstOf(t, other.begin(h)).err, "does not serve VPC")
+	welcome(t, e, "agent-c", "agent-c", 3)
+	var instances []uint64
+	for _, h := range readHellos(t, hellos, "agent-c") {
+		instances = append(instances, h.Instance)
+	}
+	require.Equal(t, append(starts, 3), instances)
+	assert.Equal(t, 4096, e.r.HelloQueueSize(), "the limit of the Hellos that wait")
+}
+
+// welcome dials as cert, sends a Hello and requires a Welcome.
+func welcome(t *testing.T, e *env, cert, name string, instance uint64) *agent {
+	t.Helper()
+	ag := e.dial(t, cert)
+	sendHello(t, ag, name, instance)
+	return ag
+}
+
+// sendHello sends a Hello on a new Session call and requires a Welcome.
+func sendHello(t *testing.T, ag *agent, name string, instance uint64) {
+	t.Helper()
+	h := hello(dpv1.Mode_MODE_QUIC)
+	h.Name, h.Instance = name, instance
+	f := firstOf(t, ag.begin(h))
+	require.NoError(t, f.err)
+	require.NotNil(t, f.m.GetWelcome(), "first message: %v", f.m)
+}
+
+// readHellos reads Hellos until the Hello of agent last.
+func readHellos(t *testing.T, hellos <-chan relay.AgentHello, last string) []relay.AgentHello {
+	t.Helper()
+	var got []relay.AgentHello
+	for len(got) == 0 || got[len(got)-1].Name != last {
+		select {
+		case h := <-hellos:
+			got = append(got, h)
+		case <-time.After(wait):
+			require.FailNow(t, "no Hello of "+last, "got %v", got)
+		}
+	}
+	return got
 }

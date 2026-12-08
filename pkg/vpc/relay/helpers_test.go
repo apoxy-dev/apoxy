@@ -243,6 +243,10 @@ type envOpts struct {
 	interval *time.Duration
 	// writes, when set, is the data plane target of the relay: it keeps each Write.
 	writes *writeLog
+	// hello, when set, gets the accepted Session calls.
+	hello func(relay.AgentHello)
+	// helloWait, when above 0, is the most calls that wait for hello.
+	helloWait int
 }
 
 func newEnv(t *testing.T) *env {
@@ -293,6 +297,12 @@ func newEnvWith(t testing.TB, o envOpts) *env {
 	})
 	require.NoError(t, err)
 	e.r.OnAttachmentEnd(func(s relay.AttachmentStats) { e.ends <- s })
+	if o.hello != nil {
+		e.r.OnAgentHello(o.hello)
+	}
+	if o.helloWait > 0 {
+		e.r.SetMaxHelloWait(o.helloWait)
+	}
 	e.r.AddTenant(project)
 	e.r.AddVPC(vpcKey, relay.Network{ID: netID, Name: "net-a", MTU: o.mtu})
 	cert, err := ca.RelayCert(o.id)
