@@ -267,8 +267,7 @@ func (r *Router) change(key any, fn func(*desiredState)) {
 // now. A connection whose cert fails closes with CERT.
 func (r *Router) Recheck(project string) { r.box.Send(recheckEv{project: project}) }
 
-// OnAttachmentEnd sets the function that gets the final counters of each attachment that ends. It
-// runs as a hook task. Set it before Run.
+// OnAttachmentEnd sets the function that gets the last stats of an attachment. Set it before Run.
 func (r *Router) OnAttachmentEnd(fn func(AttachmentStats)) { r.onEnd.Store(&fn) }
 
 // AttachmentStats returns the counters of each live attachment, sorted by ID. It returns nil when

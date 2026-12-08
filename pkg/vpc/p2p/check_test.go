@@ -151,3 +151,100 @@ func TestCheckSize(t *testing.T) {
 		})
 	}
 }
+
+// newEndNotNamed returns a new end whose discriminator is not that of old.
+func newEndNotNamed(t *testing.T, role string, old *Check) *Check {
+	t.Helper()
+	for {
+		c := NewCheck(role, testTx)
+		if c.discr != old.discr {
+			t.Cleanup(c.Close)
+			return c
+		}
+		c.Close()
+	}
+}
+
+// withState returns packet with the State and YourDiscr set.
+func withState(t *testing.T, packet []byte, state bfdl.State, yourDiscr uint32) []byte {
+	t.Helper()
+	pkt, err := bfdl.Unmarshal(packet)
+	require.NoError(t, err)
+	pkt.State, pkt.YourDiscr = state, yourDiscr
+	return bfdl.Marshal(pkt)
+}
+
+// TestCheckOldSession checks that a packet of an older session changes nothing.
+func TestCheckOldSession(t *testing.T) {
+	cases := []struct {
+		name string
+		// run returns the end and the result of its last Receive.
+		run     func(t *testing.T) (*Check, bool)
+		changed bool
+		state   bfdl.State
+	}{
+		{name: "Init of this session", changed: true, state: bfdl.StateUp, run: func(t *testing.T) (*Check, bool) {
+			a, r := NewCheck(RoleAgent, testTx), NewCheck(RoleRelay, testTx)
+			t.Cleanup(a.Close)
+			t.Cleanup(r.Close)
+			require.True(t, pass(t, r, a), "the agent end is Init")
+			return r, pass(t, a, r)
+		}},
+		{name: "Init of an older session", state: bfdl.StateDown, run: func(t *testing.T) (*Check, bool) {
+			old, a := NewCheck(RoleRelay, testTx), NewCheck(RoleAgent, testTx)
+			t.Cleanup(old.Close)
+			t.Cleanup(a.Close)
+			r := newEndNotNamed(t, RoleRelay, old)
+			require.True(t, pass(t, old, a), "the agent end is Init for the older session")
+			return r, pass(t, a, r)
+		}},
+		{name: "Up of an older session to an end in Init", state: bfdl.StateInit, run: func(t *testing.T) (*Check, bool) {
+			old, oldRelay := upPair(t)
+			a := NewCheck(RoleAgent, testTx)
+			t.Cleanup(a.Close)
+			r := newEndNotNamed(t, RoleRelay, oldRelay)
+			require.True(t, pass(t, a, r), "the new relay end is Init")
+			return r, pass(t, old, r)
+		}},
+		{name: "Down of this session to an end in Up", changed: true, state: bfdl.StateDown, run: func(t *testing.T) (*Check, bool) {
+			a, r := upPair(t)
+			return a, a.Receive(Probe{BFD: withState(t, r.Packet(), bfdl.StateDown, a.discr)})
+		}},
+		{name: "Down that names no session to an end in Up", changed: true, state: bfdl.StateDown, run: func(t *testing.T) (*Check, bool) {
+			a, r := upPair(t)
+			return a, a.Receive(Probe{BFD: withState(t, r.Packet(), bfdl.StateDown, 0)})
+		}},
+		{name: "AdminDown that names no session to an end in Up", state: bfdl.StateUp, run: func(t *testing.T) (*Check, bool) {
+			a, r := upPair(t)
+			return a, a.Receive(Probe{BFD: withState(t, r.Packet(), bfdl.StateAdminDown, 0)})
+		}},
+		{name: "Init that names no session to an end in Down", state: bfdl.StateDown, run: func(t *testing.T) (*Check, bool) {
+			a, r := NewCheck(RoleAgent, testTx), NewCheck(RoleRelay, testTx)
+			t.Cleanup(a.Close)
+			t.Cleanup(r.Close)
+			return a, a.Receive(Probe{BFD: withState(t, r.Packet(), bfdl.StateInit, 0)})
+		}},
+		{name: "Up that names no session to an end in Init", state: bfdl.StateInit, run: func(t *testing.T) (*Check, bool) {
+			a, r := NewCheck(RoleAgent, testTx), NewCheck(RoleRelay, testTx)
+			t.Cleanup(a.Close)
+			t.Cleanup(r.Close)
+			require.True(t, pass(t, r, a), "the agent end is Init")
+			return a, a.Receive(Probe{BFD: withState(t, r.Packet(), bfdl.StateUp, 0)})
+		}},
+		{name: "Down of an older session to an end in Up", state: bfdl.StateUp, run: func(t *testing.T) (*Check, bool) {
+			a, r := upPair(t)
+			other := a.discr + 1
+			if other == 0 {
+				other = 1
+			}
+			return a, a.Receive(Probe{BFD: withState(t, r.Packet(), bfdl.StateDown, other)})
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r, changed := tc.run(t)
+			assert.Equal(t, tc.changed, changed)
+			assert.Equal(t, tc.state, r.s.State())
+		})
+	}
+}

@@ -195,10 +195,19 @@ type AttachmentStats struct {
 	Name string
 	// Build is the build of the agent, from Hello.
 	Build string
+	// Revision is the protocol revision of the agent, from Hello.
+	Revision uint32
+	// AgentInstance is the random ID of the agent process, from Hello.
+	AgentInstance uint64
+	// Identity is the SPIFFE ID in the agent cert of the session.
+	Identity string
 	// Since is the time of the attach.
 	Since time.Time
 	// RTT is the smoothed round-trip time of the connection. Zero is no sample.
 	RTT time.Duration
+	// Mode is the data mode of the agent.
+	Mode      dpv1.Mode
+	QUICCause QUICCause
 
 	// RXPackets and RXBytes count the inner packets from the agent that the relay took. The
 	// oldest attachment of a connection has all of them.
@@ -209,6 +218,41 @@ type AttachmentStats struct {
 	// TXPackets and TXBytes count the inner packets that the relay sent to the addresses and the
 	// routes of the attachment.
 	TXPackets, TXBytes uint64
+	// LostPackets counts connection QUIC packets lost since the attach.
+	LostPackets uint64
+}
+
+// QUICCause is the cause of QUIC mode on the connection of an attachment.
+type QUICCause uint8
+
+const (
+	// QUICCauseNone is PSP mode with a passed PSP path check.
+	QUICCauseNone QUICCause = iota
+	// QUICCauseAgent is an agent that asked for QUIC mode in its Hello.
+	QUICCauseAgent
+	// QUICCauseNoProbe is a connection with no PSP path probe.
+	QUICCauseNoProbe
+	// QUICCauseNoRekey is a probed connection that is not in PSP mode yet.
+	QUICCauseNoRekey
+	// QUICCausePathLost is a connection that lost a checked PSP path.
+	QUICCausePathLost
+)
+
+// String returns the QUIC cause label in metrics.
+func (c QUICCause) String() string {
+	switch c {
+	case QUICCauseNone:
+		return "none"
+	case QUICCauseAgent:
+		return "agent"
+	case QUICCauseNoProbe:
+		return "no_probe"
+	case QUICCauseNoRekey:
+		return "no_rekey"
+	case QUICCausePathLost:
+		return "path_lost"
+	}
+	return "unknown"
 }
 
 // dataPort returns the UDP port of the data plane t for PSP packets and probes.

@@ -121,7 +121,7 @@ var versionLabels versionLabelSet
 
 // of returns the revision and build labels of the agent version v.
 func (l *versionLabelSet) of(v *dpv1.Version) []string {
-	pair := [2]string{strconv.FormatUint(uint64(v.GetRevision()), 10), buildLabel(v.GetBuild())}
+	pair := [2]string{strconv.FormatUint(uint64(v.GetRevision()), 10), BuildLabel(v.GetBuild())}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if _, ok := l.seen[pair]; ok {
@@ -142,9 +142,8 @@ func (l *versionLabelSet) of(v *dpv1.Version) []string {
 	return pair[:]
 }
 
-// buildLabel returns the build string of an agent as a label value. It keeps maxBuildLabel
-// characters, and only letters, digits and "._+-" stay as they are.
-func buildLabel(build string) string {
+// BuildLabel cuts build to maxBuildLabel bytes and sets each byte not in [A-Za-z0-9._+-] to "_".
+func BuildLabel(build string) string {
 	if build == "" {
 		return unknownLabel
 	}
@@ -381,7 +380,8 @@ func (r *Router) Collect(ch chan<- prometheus.Metric) {
 	r.collectTrunk(ctx, ch)
 }
 
-func modeLabel(m dpv1.Mode) string {
+// ModeLabel returns the label of a data mode in metrics: psp, quic or unknown.
+func ModeLabel(m dpv1.Mode) string {
 	switch m {
 	case dpv1.Mode_MODE_PSP:
 		return "psp"

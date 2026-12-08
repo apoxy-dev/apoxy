@@ -210,7 +210,7 @@ func (srv *Server) Session(ctx context.Context, st sessionStream) error {
 	if err := <-res; err != nil {
 		return err
 	}
-	sessionsTotal.WithLabelValues(modeLabel(hello.GetMode()), reasonLabel(hello)).Inc()
+	sessionsTotal.WithLabelValues(ModeLabel(hello.GetMode()), reasonLabel(hello)).Inc()
 	sessionVersions.WithLabelValues(versionLabels.of(hello.GetVersion())...).Inc()
 	select {
 	case <-l.streamDone:

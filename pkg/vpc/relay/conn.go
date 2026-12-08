@@ -16,6 +16,7 @@ import (
 
 	"github.com/apoxy-dev/softpsp/keys"
 	p4 "github.com/p4lang/p4runtime/go/p4/v1"
+	"github.com/quic-go/quic-go"
 	"golang.org/x/time/rate"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -50,6 +51,7 @@ type (
 	}
 	prevExpired struct{ addr netip.AddrPort }
 	checkLost   struct{ c *checkProc }
+	checkUp     struct{ c *checkProc }
 )
 
 // keyJob is one key operation of A. The root runs them in order, one at a time.
@@ -67,6 +69,7 @@ type connAtt struct {
 	cell     uint32         // The transmit cell, from the root.
 	instance uint64
 	since    time.Time
+	lostBase uint64 // Lost QUIC packets at the attach.
 	statuses []*dpv1.RouteStatus
 	res      chan callResult // The Attach call, until it is answered.
 	assigned bool
@@ -104,6 +107,10 @@ type connProc struct {
 	// list that A gave the writer.
 	listOn bool
 	list   *dpv1.Revocations
+
+	lostPath bool
+	pathUp   bool
+	probed   bool
 
 	mode    dpv1.Mode
 	addr    netip.AddrPort // The source of the newest path probe.
@@ -339,7 +346,7 @@ func (a *connProc) read() error {
 			// Only the first time to connect counts.
 			if d := m.Status.GetConnectTime(); d != nil && !connected {
 				connected = true
-				connectSeconds.WithLabelValues(modeLabel(a.hello.GetMode())).Observe(d.AsDuration().Seconds())
+				connectSeconds.WithLabelValues(ModeLabel(a.hello.GetMode())).Observe(d.AsDuration().Seconds())
 			}
 		case nil:
 			slog.Debug("Ignoring an unknown message on a Session call", "agent", a.l.subject)
@@ -414,6 +421,10 @@ func (a *connProc) handle(e any) {
 		}
 	case checkLost:
 		a.pathLost(e.c)
+	case checkUp:
+		if a.check == e.c {
+			a.pathUp = true
+		}
 	}
 }
 
@@ -434,6 +445,14 @@ func (a *connProc) refuse(e any) {
 		a.readerOn = false
 	case writerDone:
 		a.writerOn = false
+	case checkUp:
+		if a.check == e.c {
+			a.pathUp = true
+		}
+	case checkLost:
+		if a.check == e.c {
+			a.lostPath, a.pathUp = a.lostPath || a.pathUp, false
+		}
 	}
 }
 
@@ -559,6 +578,7 @@ func (a *connProc) attached(e attached) {
 	}
 	delete(a.pend, e.id)
 	ca.since = time.Now()
+	ca.lostBase = a.lostPackets()
 	if len(a.atts) == 0 && a.handovers == 0 {
 		// The first attachment does not get what the agent sent before it.
 		a.rxBase = a.rx()
@@ -643,7 +663,7 @@ func (a *connProc) detached(e detached) {
 	a.srcDirty = true
 	a.w.chainThen(func(error) {
 		rx := a.rx()
-		st := a.statsOf(ca, oldest, rx)
+		st := a.statsOf(ca, oldest, rx, a.lostPackets())
 		if oldest {
 			// The next oldest attachment gets the receive counts from here on.
 			a.rxBase = rx
@@ -929,7 +949,7 @@ func (a *connProc) probe(b []byte, src netip.AddrPort, now time.Time) {
 	}
 	// The agent can call Rekey when it has the reply, so the address comes first.
 	if pr.Counter > a.probes {
-		a.probes = pr.Counter
+		a.probes, a.probed = pr.Counter, true
 		a.setAddr(src)
 	}
 	n := len(b)
@@ -994,6 +1014,7 @@ func innerDst(pkt []byte) (netip.Addr, bool) {
 // startCheck starts the PSP path check at the change to PSP mode.
 func (a *connProc) startCheck() {
 	a.stopCheck()
+	a.pathUp = false
 	a.check = startCheck(a.t, a.box, &a.l.probe, a.addr)
 }
 
@@ -1010,7 +1031,7 @@ func (a *connProc) pathLost(c *checkProc) {
 	if a.check != c {
 		return
 	}
-	a.check = nil
+	a.check, a.lostPath, a.pathUp = nil, a.lostPath || a.pathUp, false
 	a.mode = dpv1.Mode_MODE_QUIC
 	a.writePort()
 	// The agent is in QUIC mode after the Down packet, so the root writes the ports entry at once.
@@ -1162,32 +1183,37 @@ func (a *connProc) stats() []AttachmentStats {
 	if len(a.atts) == 0 {
 		return nil
 	}
-	rx := a.rx()
+	rx, lost := a.rx(), a.lostPackets()
 	out := make([]AttachmentStats, len(a.atts))
 	for i, ca := range a.atts {
-		out[i] = a.statsOf(ca, i == 0, rx)
+		out[i] = a.statsOf(ca, i == 0, rx, lost)
 	}
 	return out
 }
 
-// statsOf returns the counters of ca: the receive counts of the connection if it is the oldest
-// attachment, and the transmit counts of its cell.
-func (a *connProc) statsOf(ca *connAtt, oldest bool, rx tally) AttachmentStats {
+// statsOf returns the stats of ca. Only the oldest attachment gets the RX counts.
+func (a *connProc) statsOf(ca *connAtt, oldest bool, rx tally, lost uint64) AttachmentStats {
 	_, tx, err := readCell(bg, a.t, ca.cell)
 	if err != nil {
 		slog.Error("Failed to read a counter cell", "vpc", a.l.vpc.UID, "error", err)
 	}
 	st := AttachmentStats{
-		ID:        ca.att.ID,
-		Instance:  ca.instance,
-		VPC:       ca.att.VPC,
-		Network:   ca.att.Network,
-		Name:      ca.att.Name,
-		Build:     a.hello.GetVersion().GetBuild(),
-		Since:     ca.since,
-		TXPackets: tx.packets,
-		TXBytes:   tx.bytes,
-		RTT:       a.l.qc.ConnectionStats().SmoothedRTT,
+		ID:            ca.att.ID,
+		Instance:      ca.instance,
+		VPC:           ca.att.VPC,
+		Network:       ca.att.Network,
+		Name:          ca.att.Name,
+		Build:         a.hello.GetVersion().GetBuild(),
+		Revision:      a.hello.GetVersion().GetRevision(),
+		AgentInstance: a.hello.GetInstance(),
+		Identity:      a.s.agent.id,
+		Since:         ca.since,
+		Mode:          a.shownMode(),
+		QUICCause:     a.quicCause(),
+		TXPackets:     tx.packets,
+		TXBytes:       tx.bytes,
+		RTT:           a.l.qc.ConnectionStats().SmoothedRTT,
+		LostPackets:   sub(lost, ca.lostBase),
 	}
 	if oldest {
 		st.RXPackets = sub(rx.packets, a.rxBase.packets)
@@ -1195,6 +1221,32 @@ func (a *connProc) statsOf(ca *connAtt, oldest bool, rx tally) AttachmentStats {
 	}
 	return st
 }
+
+// shownMode returns PSP when the connection is in PSP mode and its PSP path check passed, else QUIC.
+func (a *connProc) shownMode() dpv1.Mode {
+	if a.mode == dpv1.Mode_MODE_PSP && a.pathUp {
+		return dpv1.Mode_MODE_PSP
+	}
+	return dpv1.Mode_MODE_QUIC
+}
+
+func (a *connProc) quicCause() QUICCause {
+	switch {
+	case a.shownMode() == dpv1.Mode_MODE_PSP:
+		return QUICCauseNone
+	case a.lostPath:
+		return QUICCausePathLost
+	case a.hello.GetMode() == dpv1.Mode_MODE_QUIC:
+		return QUICCauseAgent
+	case !a.probed:
+		return QUICCauseNoProbe
+	}
+	return QUICCauseNoRekey
+}
+
+func (a *connProc) lostPackets() uint64 { return lostOf(a.l.qc.ConnectionStats()) }
+
+func lostOf(s quic.ConnectionStats) uint64 { return s.PacketsLost }
 
 func sub(x, y uint64) uint64 {
 	if x < y {
@@ -1252,10 +1304,11 @@ func (a *connProc) whenPortGone(done chan struct{}) {
 // closeRest reads the final counts after the delete of the ports entry, then deletes the other
 // entries and closes the keys.
 func (a *connProc) closeRest() {
+	lost := a.lostPackets()
 	a.portIsGone()
 	rx := a.rx()
 	for i, ca := range a.atts {
-		st := a.statsOf(ca, i == 0, rx)
+		st := a.statsOf(ca, i == 0, rx, lost)
 		a.ends = append(a.ends, vAttachmentEnd{port: a.port, att: ca.att, cell: ca.cell, stats: &st})
 		if ca.detach != nil {
 			ca.detach <- callResult{out: &emptypb.Empty{}}

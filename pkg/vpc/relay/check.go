@@ -24,6 +24,7 @@ type (
 // checkProc is the process check of A: the relay end of the BFD session of the PSP path. Its
 // packets go to the PSP address of A in path probes.
 type checkProc struct {
+	up   bool // True after the BFD session came up and checkUp went to the connection process.
 	box  *proc.Mailbox
 	abox *proc.Mailbox
 	t    dp.Target
@@ -67,6 +68,10 @@ func (c *checkProc) run() {
 					case changed:
 						// The agent sees the new state at once, not at the next period.
 						c.send()
+					}
+					if !c.up && c.bfd.Up() {
+						c.up = true
+						c.abox.Send(checkUp{c: c})
 					}
 				case checkAddr:
 					c.addr = e.addr

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"sync"
 	"testing"
@@ -322,7 +323,7 @@ func newEnvWith(t testing.TB, o envOpts) *env {
 	}()
 
 	ln, err := tr.Listen(e.r.TLSConfig(&tls.Config{Certificates: []tls.Certificate{*cert}}),
-		e.r.ListenConfig(&quic.Config{EnableDatagrams: true, KeepAlivePeriod: relay.AgentKeepAlive}))
+		e.r.ListenConfig(&quic.Config{EnableDatagrams: true, KeepAlivePeriod: relay.AgentKeepAlive, DisableECN: true}))
 	require.NoError(t, err)
 	e.srv = &relay.Server{R: e.r}
 	serveCtx, stopServe := context.WithCancel(context.Background())
@@ -406,10 +407,16 @@ func (e *env) dialCred(t testing.TB, name string, cred *identity.Credential) (*a
 	t.Helper()
 	udp, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	require.NoError(t, err)
-	tr := &quic.Transport{Conn: udp}
+	return e.dialOn(t, name, cred, udp)
+}
+
+// dialOn opens a connection with cred from the socket conn.
+func (e *env) dialOn(t testing.TB, name string, cred *identity.Credential, conn net.PacketConn) (*agent, error) {
+	t.Helper()
+	tr := &quic.Transport{Conn: conn}
 	t.Cleanup(func() {
 		_ = tr.Close()
-		_ = udp.Close()
+		_ = conn.Close()
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
@@ -736,13 +743,24 @@ func (a *agent) probe(e *env, sock *net.UDPConn, counter uint64) netip.AddrPort 
 	var txID [12]byte
 	_, _ = rand.Read(txID[:])
 	b := p2p.AppendProbe(nil, p2p.Probe{SID: a.keys.SID, TxID: txID, Counter: counter}, 0, &a.keys.Dialer)
-	_, err := sock.WriteToUDP(b, e.data)
-	require.NoError(a.t, err)
 	buf := make([]byte, 2048)
 	deadline := time.Now().Add(wait)
+	var again time.Time
 	for {
-		require.NoError(a.t, sock.SetReadDeadline(deadline))
+		if now := time.Now(); !now.Before(again) {
+			_, err := sock.WriteToUDP(b, e.data)
+			require.NoError(a.t, err)
+			again = now.Add(200 * time.Millisecond)
+		}
+		readBy := again
+		if deadline.Before(readBy) {
+			readBy = deadline
+		}
+		require.NoError(a.t, sock.SetReadDeadline(readBy))
 		n, err := sock.Read(buf)
+		if errors.Is(err, os.ErrDeadlineExceeded) && time.Now().Before(deadline) {
+			continue
+		}
 		require.NoError(a.t, err, "no probe reply")
 		pr, err := p2p.OpenProbe(buf[:n], &a.keys.Listener)
 		if err == nil && pr.Reply && pr.TxID == txID {
@@ -814,10 +832,26 @@ func (a *agent) upCheck(e *env, sock *net.UDPConn) {
 	a.t.Helper()
 	c := p2p.NewCheck(p2p.RoleAgent, time.Second)
 	a.t.Cleanup(c.Close)
+	var mine bfdl.Packet
+	require.NoError(a.t, bfdl.UnmarshalInto(&mine, c.Packet()))
 	a.sendCheck(e, sock, c)
-	a.waitCheck(sock, c, bfdl.StateInit)
-	a.sendCheck(e, sock, c)
-	a.waitCheck(sock, c, bfdl.StateUp)
+	buf := make([]byte, 2048)
+	deadline := time.Now().Add(wait)
+	for {
+		require.NoError(a.t, sock.SetReadDeadline(deadline))
+		n, err := sock.Read(buf)
+		require.NoError(a.t, err, "the relay end of the check is not Up")
+		pr, err := p2p.OpenProbe(buf[:n], &a.keys.Listener)
+		if err != nil || !pr.Reply || pr.BFD == nil {
+			continue
+		}
+		c.Receive(pr)
+		var pkt bfdl.Packet
+		if bfdl.UnmarshalInto(&pkt, pr.BFD) == nil && pkt.State == bfdl.StateUp && pkt.YourDiscr == mine.MyDiscr {
+			return
+		}
+		a.sendCheck(e, sock, c)
+	}
 }
 
 // loseCheck sends Down from a new agent end to the check of the relay, which is Up, and waits for
@@ -830,6 +864,20 @@ func (a *agent) loseCheck(e *env, sock *net.UDPConn) {
 	a.waitCheck(sock, c, bfdl.StateDown)
 }
 
+// downCheck returns a function that sends Down from a new agent end.
+func (a *agent) downCheck(e *env, sock *net.UDPConn) func() {
+	c := p2p.NewCheck(p2p.RoleAgent, time.Second)
+	a.t.Cleanup(c.Close)
+	var last time.Time
+	return func() {
+		if time.Since(last) < 200*time.Millisecond {
+			return
+		}
+		last = time.Now()
+		a.sendCheck(e, sock, c)
+	}
+}
+
 // toPSP probes from sock and changes the connection to PSP mode with one agent SA. It returns the
 // relay offer.
 func (a *agent) toPSP(e *env, sock *net.UDPConn, generation uint64) *dpv1.KeysRequest {
@@ -837,6 +885,12 @@ func (a *agent) toPSP(e *env, sock *net.UDPConn, generation uint64) *dpv1.KeysRe
 	a.probes++
 	seen := a.probe(e, sock, a.probes)
 	require.Equal(a.t, sock.LocalAddr().(*net.UDPAddr).AddrPort(), seen)
+	return a.offerKeys(generation)
+}
+
+// offerKeys calls Rekey with one agent SA and returns the relay offer.
+func (a *agent) offerKeys(generation uint64) *dpv1.KeysRequest {
+	a.t.Helper()
 	if a.rxSPI == 0 {
 		a.rxSPI = 0x1001
 	}

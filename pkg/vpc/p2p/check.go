@@ -22,6 +22,7 @@ const (
 // connection. Its packets go in path probes: see Probe.BFD.
 type Check struct {
 	role   string
+	discr  uint32
 	s      *bfdl.Session
 	detect time.Duration
 	start  time.Time
@@ -39,6 +40,7 @@ func NewCheck(role string, tx time.Duration) *Check {
 	}
 	c := &Check{
 		role:   role,
+		discr:  discr,
 		s:      bfdl.NewSession(discr, bfdl.DefaultDetectMult, tx),
 		detect: bfdl.DefaultDetectMult * tx,
 		start:  time.Now(),
@@ -92,6 +94,9 @@ func (c *Check) Receive(p Probe) bool {
 		return false
 	}
 	bfdl.BFDPacketsRx.WithLabelValues(c.role).Inc()
+	if pkt.YourDiscr != c.discr && (pkt.YourDiscr != 0 || pkt.State != bfdl.StateDown) {
+		return false
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {

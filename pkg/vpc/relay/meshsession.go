@@ -149,7 +149,7 @@ func (ms *msProc) setUp() {
 	close(ms.c.ready)
 	v := ms.open.ver
 	slog.Info("Opened mesh session", "relay", ms.name, "remote", ms.c.qc.RemoteAddr(), "dialer", ms.c.dialer,
-		"revision", v.GetRevision(), "build", buildLabel(v.GetBuild()))
+		"revision", v.GetRevision(), "build", BuildLabel(v.GetBuild()))
 	ms.mbox.Send(msUp{ms: ms})
 }
 
