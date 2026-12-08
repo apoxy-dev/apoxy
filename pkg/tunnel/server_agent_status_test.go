@@ -224,9 +224,11 @@ func connectRequest(
 
 	return (&http.Request{
 		Method: http.MethodConnect,
-		Proto:  "connect-ip",
-		URL:    u,
-		Host:   "proxy",
+		// The HTTP/3 server sets ProtoMajor to 3 for an extended CONNECT.
+		Proto:      "connect-ip",
+		ProtoMajor: 3,
+		URL:        u,
+		Host:       "proxy",
 		// "?1" is the structured-field boolean true the capsule protocol asks for.
 		Header: http.Header{http3.CapsuleProtocolHeader: []string{"?1"}},
 	}).WithContext(ctx)

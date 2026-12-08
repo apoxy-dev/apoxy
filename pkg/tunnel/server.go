@@ -10,12 +10,14 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/alphadose/haxmap"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	connectip "github.com/quic-go/connect-ip-go"
 	"github.com/quic-go/quic-go"
@@ -728,6 +730,25 @@ func (t *TunnelServer) Drain(ctx context.Context) {
 	}
 }
 
+// tokenFailureReason returns the kind of a token validation error. The error text
+// can quote the JWT header, which is not checked yet, so it is not logged.
+func tokenFailureReason(err error) string {
+	switch {
+	case errors.Is(err, jwt.ErrTokenMalformed):
+		return "malformed"
+	case errors.Is(err, jwt.ErrTokenUnverifiable):
+		return "unverifiable"
+	case errors.Is(err, jwt.ErrTokenSignatureInvalid):
+		return "signature_invalid"
+	case errors.Is(err, jwt.ErrTokenExpired):
+		return "expired"
+	case errors.Is(err, jwt.ErrTokenNotValidYet):
+		return "not_valid_yet"
+	default:
+		return "invalid"
+	}
+}
+
 // rejectConnect writes an error status on a /connect request and makes sure
 // it reaches the peer: the handler-wide deferred qConn.CloseWithError fires
 // as soon as the handler returns, and its CONNECTION_CLOSE discards stream
@@ -834,8 +855,9 @@ func (t *TunnelServer) makeSingleConnectHandler(ctx context.Context, qConn connC
 		metrics.TunnelConnectionRequests.Inc()
 
 		logger := slog.With(slog.String("tunUUID", tunUID.String()))
+		// The query has the token of the agent, so log only the path.
 		logger.Info("Received connection request",
-			slog.String("URI", r.URL.String()),
+			slog.String("path", r.URL.Path),
 			slog.String("remote", r.RemoteAddr))
 
 		query := r.URL.Query()
@@ -866,7 +888,7 @@ func (t *TunnelServer) makeSingleConnectHandler(ctx context.Context, qConn connC
 
 		claims, err := t.jwtValidator.Validate(authToken)
 		if err != nil {
-			logger.Error("Failed to validate token", slog.Any("error", err))
+			logger.Error("Failed to validate token", slog.String("reason", tokenFailureReason(err)))
 			metrics.TunnelConnectionFailures.WithLabelValues("invalid_token").Inc()
 			rejectConnect(w, r, http.StatusForbidden)
 			return
@@ -899,12 +921,15 @@ func (t *TunnelServer) makeSingleConnectHandler(ctx context.Context, qConn connC
 		// the connection is visible anywhere else. See quic.go for the
 		// protocol constants.
 		cid := uuid.NewString()
-		agentProcID := query.Get(metrics.QueryParamAgentProcessID)
+		agentProcID := agentProcessID(query)
 		releaseSlot, admitted := t.agentSlots.tryAcquire(tunUID.String(), agentProcID, cid, query)
 		if !admitted {
-			logger.Info("Rejecting connection: agent already connected to this server",
-				slog.String("agentProcessID", agentProcID),
-				slog.String("attempt", query.Get(QueryParamConnAttempt)))
+			// Log the attempt only when it parses, so that no raw query text is logged.
+			attrs := []any{slog.String("agentProcessID", agentProcID)}
+			if attempt, err := strconv.Atoi(query.Get(QueryParamConnAttempt)); err == nil {
+				attrs = append(attrs, slog.Int("attempt", attempt))
+			}
+			logger.Info("Rejecting connection: agent already connected to this server", attrs...)
 			metrics.TunnelConnectionFailures.WithLabelValues("agent_conn_exists").Inc()
 			w.Header().Set(HeaderRejectReason, RejectReasonAgentConnExists)
 			rejectConnect(w, r, http.StatusConflict)
@@ -919,7 +944,13 @@ func (t *TunnelServer) makeSingleConnectHandler(ctx context.Context, qConn connC
 
 		req, err := connectip.ParseRequest(r, connectTmpl)
 		if err != nil {
-			logger.Error("Failed to parse request", slog.Any("error", err))
+			// The parse error can quote request headers, so log only its status.
+			status := http.StatusBadRequest
+			var parseErr *connectip.RequestParseError
+			if errors.As(err, &parseErr) {
+				status = parseErr.HTTPStatus
+			}
+			logger.Error("Failed to parse request", slog.Int("parseStatus", status))
 			metrics.TunnelConnectionFailures.WithLabelValues("bad_request").Inc()
 			rejectConnect(w, r, http.StatusBadRequest)
 			return

@@ -106,7 +106,7 @@ func (v *RemoteValidator) Validate(tokenStr string) (jwt.Claims, error) {
 	return validate(func(token *jwt.Token) (any, error) {
 		key, err := v.rkf.Keyfunc(token)
 		if err != nil {
-			slog.Error("failed to get key", slog.Any("error", err))
+			// The error can quote the kid of the token, so the caller logs only its kind.
 			return nil, err
 		}
 		if key == nil {

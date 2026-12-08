@@ -9,8 +9,25 @@ package tunnel
 import (
 	"log/slog"
 	"net/url"
+	"regexp"
 	"sync"
+
+	"github.com/apoxy-dev/apoxy/pkg/tunnel/metrics"
 )
+
+// agentProcessIDPattern matches the IDs that metrics.AgentProcessID makes: a UUID, or 32
+// hex characters of a container ID (agents before v0.21.0 send all 64).
+var agentProcessIDPattern = regexp.MustCompile(`^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32}|[0-9a-f]{64})$`)
+
+// agentProcessID returns the agent process ID of a connect query. It returns "" for other
+// text, because the ID goes to logs and metric labels.
+func agentProcessID(query url.Values) string {
+	id := query.Get(metrics.QueryParamAgentProcessID)
+	if !agentProcessIDPattern.MatchString(id) {
+		return ""
+	}
+	return id
+}
 
 // agentConnSlots is the reservation index behind the same-server diversity
 // check. It tracks, per "<tunnel UID>/<agent process ID>" key, the connection
@@ -74,9 +91,9 @@ func (s *agentConnSlots) tryAcquire(tunUID, agentProcessID, cid string, q url.Va
 // evictReplacedConn force-closes the connection a re-dial declared it
 // replaces, so a dead agent connection does not linger (and reject other
 // dials) until the QUIC idle timeout. Only the same agent process may evict
-// its own connection.
+// its own connection, so an agent with no process ID cannot evict.
 func (t *TunnelServer) evictReplacedConn(replacesID, tunUID, agentProcessID string) {
-	if replacesID == "" {
+	if replacesID == "" || agentProcessID == "" {
 		return
 	}
 	old, exists := t.conns.Get(replacesID)

@@ -249,6 +249,14 @@ func TestEvictReplacedConn(t *testing.T) {
 			wantEvict: false,
 		},
 		{
+			name:      "an agent with no process ID does not evict another one",
+			conn:      testConn("c1", tunA, ""),
+			replaces:  "c1",
+			tunUID:    tunA,
+			procID:    "",
+			wantEvict: false,
+		},
+		{
 			name:      "ignores unknown connection ID",
 			conn:      testConn("c1", tunA, procA),
 			replaces:  "c-missing",
