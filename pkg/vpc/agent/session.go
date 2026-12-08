@@ -349,6 +349,7 @@ func (s *session) handle(m any) {
 	case checkSeen:
 		if m.c == s.chk {
 			s.seen = m.addr
+			s.up.Send(seenMsg{s, s.seen})
 			// The relay drops the lane ports at an address change.
 			s.stopLanes()
 		}

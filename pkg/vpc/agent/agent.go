@@ -169,6 +169,8 @@ type Agent struct {
 
 	snap atomic.Pointer[snapshot]
 	run  atomic.Pointer[runRef] // The root of the Run that runs, or nil.
+
+	healthSeq atomic.Uint64 // The number of the last health report.
 }
 
 // runRef is how the public calls reach the root of one Run.
@@ -248,7 +250,8 @@ type Status struct {
 	Candidates []Candidate
 	// Direct has a pair for each peer agent that the agent has a channel to, or
 	// opens one to, by the address of the peer.
-	Direct []DirectStatus
+	Direct     []DirectStatus
+	NATMapping NATMapping
 }
 
 // ConnStatus is one relay session of the agent with its address.
@@ -278,6 +281,7 @@ func (a *Agent) Status() Status {
 		})
 	}
 	st.Candidates = s.cands.list()
+	st.NATMapping = s.nat
 	for _, p := range s.pairs {
 		st.Direct = append(st.Direct, p.status())
 	}

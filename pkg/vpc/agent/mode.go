@@ -103,16 +103,14 @@ func (s *session) probeAgain() {
 
 func (s *session) probeDone(m probeDone) {
 	s.counter = max(s.counter, m.res.counter)
-	if m.res.ok {
-		s.seen = m.res.seen
-	}
-	if m.id != s.probeID {
+	if m.id != s.probeID || m.mtu && (s.att == nil || s.att.n != m.attempt) {
 		return
 	}
+	if m.res.ok && m.res.seen != s.seen {
+		s.seen = m.res.seen
+		s.up.Send(seenMsg{s, s.seen})
+	}
 	if m.mtu {
-		if s.att == nil || s.att.n != m.attempt {
-			return
-		}
 		// A path that does not carry the device MTU gets the MSS clamp.
 		s.att.mtu = s.b.DeviceMTU()
 		if !m.res.ok {

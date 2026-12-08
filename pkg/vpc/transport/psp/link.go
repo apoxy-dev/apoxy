@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"sync/atomic"
 
 	"github.com/apoxy-dev/softpsp/engine"
 	"github.com/apoxy-dev/softpsp/keys"
@@ -21,6 +22,8 @@ type Link struct {
 	routed func(netip.Addr) bool
 	// rx is the state of the reader of the relay session of l in the receive pipe.
 	rx rxReader
+	// direct has the DirectStats counts, in field order.
+	direct [4]atomic.Uint64
 
 	// Guarded by b.mu.
 	sources []netip.Prefix
@@ -156,6 +159,12 @@ func (l *Link) AddRelay(addr netip.AddrPort) (*Peer, error) {
 	}
 	b.peers[rx] = p
 	return p, nil
+}
+
+// DirectStats returns the direct path counts of l.
+func (l *Link) DirectStats() DirectStats {
+	c := &l.direct
+	return DirectStats{c[0].Load(), c[1].Load(), c[2].Load(), c[3].Load()}
 }
 
 // HandleData takes a data frame of the relay session of l and waits as Binding.read does. One

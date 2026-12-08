@@ -343,6 +343,9 @@ func (b *Binding) prepare(virt []byte, f *netstack.TxFrame) error {
 	if err != nil {
 		return err
 	}
+	if direct && !isChannel(virt) {
+		b.countDirect(virt, false, 1, uint64(len(virt)))
+	}
 	*f = netstack.TxFrame{SA: sa, Seq: seq, Dst: *p.addr.Load(), Lane: p.SendLane(lane)}
 	return nil
 }
@@ -388,6 +391,9 @@ func (b *Binding) prepareSegs(hdr []byte, n, size, total int, f *netstack.TxFram
 	seq, err := sa.ReserveN(n)
 	if err != nil {
 		return false
+	}
+	if direct {
+		b.countDirect(hdr, false, uint64(n), uint64(total))
 	}
 	p.br.limiter.sent.Add(uint64(total))
 	*f = netstack.TxFrame{SA: sa, Seq: seq, Dst: *p.addr.Load(), Lane: p.SendLane(lane)}

@@ -47,6 +47,7 @@ type home struct {
 	synced bool // The first table ended.
 	// reflexive is the agent socket as the relay saw it at the Welcome.
 	reflexive netip.AddrPort
+	seen      netip.AddrPort // The newest public address and port of the agent that the relay sees.
 	// revoked is the last revocation list of the relay of the session, or nil.
 	revoked *revokedList
 	// held are the extra attachments of the session, by name. pending are the
@@ -128,6 +129,7 @@ type root struct {
 	listing, listAgain, listFailed bool
 
 	pp pairTable
+	hs healthState
 
 	cb        *proc.Mailbox
 	cbRunning bool
@@ -161,7 +163,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		attaches: map[*AttachmentSpec]*attachReq{}, reported: map[netip.Prefix]routeInfo{},
 		welcome: map[string]string{}, answers: map[string][]netip.Addr{},
 		clamps: map[*psp.Peer]int{}, pspPeers: map[*psp.Peer]bool{},
-		pp: newPairTable(a.cfg.DirectPaths),
+		pp: newPairTable(a.cfg.DirectPaths), hs: newHealthState(),
 	}
 	// The root context ends after the pairs, so that the sessions carry the close of each channel.
 	r.ctx, r.cancel = context.WithCancel(context.WithoutCancel(ctx))
@@ -212,6 +214,8 @@ func (r *root) run() error {
 	defer report.Stop()
 	gather := time.NewTicker(gatherInterval)
 	defer gather.Stop()
+	health := time.NewTicker(healthInterval)
+	defer health.Stop()
 	for {
 		r.syncPairs()
 		r.flush()
@@ -250,6 +254,8 @@ func (r *root) run() error {
 			}
 		case <-gather.C:
 			r.gather()
+		case <-health.C:
+			r.healthTick(time.Now())
 		case <-r.a.cfg.Identity.Changed():
 			// A pair ends at the renewal of the own cert.
 			for _, rec := range r.pp.recs {
@@ -464,6 +470,10 @@ func (r *root) handleLive(m any) {
 		}
 	case pairStatus:
 		r.pairStatus(m)
+	case seenMsg:
+		if h := r.homeOf(m.s); h != nil {
+			h.seen = m.addr
+		}
 	case drainedMsg:
 		r.drained(m)
 	case hostsListed:
@@ -1019,6 +1029,7 @@ func (r *root) publish(running bool) {
 	if running {
 		s.cands = r.cands
 		s.pairs = r.pairSnaps()
+		s.nat = r.natMapping()
 	}
 	for _, h := range r.live() {
 		mode, reason := h.st.mode, h.st.reason

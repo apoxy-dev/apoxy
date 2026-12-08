@@ -74,6 +74,7 @@ func (b *Binding) AddDirect(addr netip.AddrPort) (*Peer, error) {
 		return nil, ErrClosed
 	}
 	b.peers[rx] = p
+	b.directPeers.Add(1)
 	return p, nil
 }
 
@@ -299,4 +300,32 @@ func (b *Binding) sendVia(p *Peer, pkt []byte, to netip.AddrPort) error {
 	}
 	b.stats.txFrames.Add(1)
 	return nil
+}
+
+// DirectStats counts the inner packets and bytes that the host sent and got on direct paths.
+type DirectStats struct{ SentPackets, SentBytes, ReceivedPackets, ReceivedBytes uint64 }
+
+// countDirect adds n packets and size bytes to the sent, or if rx the received, counts of the link of pkt.
+func (b *Binding) countDirect(pkt []byte, rx bool, n, size uint64) {
+	i, l := 0, b.only.Load()
+	if rx {
+		i = 2
+	}
+	if l == nil && rx {
+		a, _ := innerDst(pkt)
+		l = b.addrLink(a)
+	} else if l == nil {
+		l = b.sourceLink(pkt)
+	}
+	if l != nil {
+		l.direct[i].Add(n)
+		l.direct[i+1].Add(size)
+	}
+}
+
+// countDirectRx counts a received inner packet of a direct peer.
+func (b *Binding) countDirectRx(inner []byte, o engine.Opened) {
+	if p := (*b.spis.Load())[o.SPI()]; p != nil && p.Direct() && !isChannel(inner) {
+		b.countDirect(inner, true, 1, uint64(len(inner)))
+	}
 }

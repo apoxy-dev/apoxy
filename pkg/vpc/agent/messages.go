@@ -149,6 +149,11 @@ type (
 		s    *session
 		alts []endpoint
 	}
+	// seenMsg is the public address and port of the agent that the relay of the session sees.
+	seenMsg struct {
+		s    *session
+		addr netip.AddrPort
+	}
 	// sessEnded is the last message of a session, with its link (home only)
 	// and its relay peer for the root to remove.
 	sessEnded struct {
@@ -181,6 +186,11 @@ type (
 	evictMsg struct{}
 	// useMsg tells that the pair had a use: a head to a prefix that it holds or a channel packet.
 	useMsg struct{}
+	// pairEndMsg tells a pair to end, with the cause and the reason for the log.
+	pairEndMsg struct {
+		cause  endCause
+		reason string
+	}
 )
 
 // A pair to the root.
@@ -209,7 +219,10 @@ type (
 		st pairState
 	}
 	// removePeerMsg asks the root to remove the direct peer of the pair, if it has one.
-	removePeerMsg struct{ p *pair }
+	removePeerMsg struct {
+		p     *pair
+		cause endCause
+	}
 	// pairEnded is the last message of a pair.
 	pairEnded struct{ p *pair }
 )

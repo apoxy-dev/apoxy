@@ -46,6 +46,7 @@ type heads struct {
 // a relay route.
 type Head struct {
 	Src, Dst netip.Addr
+	At       time.Time
 }
 
 // capture keeps the start of pkt for dst on l, unless the head of dst is younger than headHold
@@ -75,7 +76,7 @@ func (h *heads) capture(l *Link, pkt []byte, dst netip.Addr) {
 	e.pkt = append(e.pkt[:0], pkt[:min(len(pkt), quoteLen)]...)
 	e.at = now
 	if src, ok := innerSrc(pkt); ok && len(h.fresh) < headSlots {
-		h.fresh = append(h.fresh, Head{Src: src, Dst: dst})
+		h.fresh = append(h.fresh, Head{Src: src, Dst: dst, At: now})
 	}
 }
 

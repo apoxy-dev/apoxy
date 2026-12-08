@@ -23,6 +23,7 @@ type snapshot struct {
 	specs map[string]*AttachmentSpec
 	cands candidates // The own candidates while Run runs.
 	pairs []pairSnap // The pairs while Run runs, by flow.
+	nat   NATMapping // The NAT mapping while Run runs.
 }
 
 // connSnap is one home session in a snapshot.

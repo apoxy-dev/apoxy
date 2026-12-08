@@ -167,7 +167,11 @@ func (r *root) syncPairs() {
 func (r *root) head(hd psp.Head, now time.Time) {
 	pp := &r.pp
 	own := pp.own
-	if !pp.chans.on || !inPrefixes(own.list, hd.Src) || !own.vpc.Contains(hd.Dst) || inPrefixes(own.all, hd.Dst) {
+	if !pp.chans.on || inPrefixes(own.all, hd.Dst) {
+		return
+	}
+	r.hs.hist.use(hd.Dst, hd.At)
+	if !inPrefixes(own.list, hd.Src) || !own.vpc.Contains(hd.Dst) {
 		return
 	}
 	if rec := r.claimHolder(hd.Dst); rec != nil {
@@ -289,12 +293,13 @@ func (r *root) pairOpen(m pairOpen) {
 	}
 	if err != nil {
 		slog.Warn("Failed to add a direct peer", "peer", m.name, "error", err)
-		r.endPair(rec, endMsg{})
+		r.endPair(rec, pairEndMsg{endOther, "agent failed to add the direct peer"})
 		return
 	}
 	rec.open, rec.key, rec.name, rec.conn, rec.peer = true, m.key, m.name, m.conn, peer
 	pp.byKey[m.key] = rec
 	r.claim(rec, m.list)
+	r.histDrop(rec, nil)
 	r.held()
 	m.p.mb.Send(openOK{peer})
 }
@@ -305,7 +310,9 @@ func (r *root) peerListMsg(m peerList) {
 	if rec == nil || !rec.open || rec.peer == nil {
 		return
 	}
+	prev := rec.list
 	r.claim(rec, m.list)
+	r.histDrop(rec, prev)
 	r.held()
 	rec.srcStale = true
 	r.directRoutes()
@@ -337,6 +344,14 @@ func (r *root) pairStatus(m pairStatus) {
 	rec.st = m.st
 	if m.st.direct && rec.peer != nil && rec.peer.Addr() != m.st.addr {
 		rec.peer.SetAddr(m.st.addr)
+	}
+	switch {
+	case rec.peer == nil:
+	case m.st.direct && !was:
+		r.hs.ev.opened++
+	case was && !m.st.direct:
+		r.hs.ev.lost++
+		r.hs.hist.add(peerProc{rec.name, rec.key.inst}, r.owned(rec), time.Now(), true)
 	}
 	r.directRoutes()
 	if m.st.direct && !was {
@@ -384,6 +399,42 @@ func (r *root) setDirect(rec *pairRec, routes []netip.Prefix) {
 		slog.Debug("Changed the direct routes to a peer agent", "peer", rec.name, "routes", routes)
 	}
 	rec.routes, rec.srcStale = routes, false
+	if len(routes) > 0 {
+		r.hs.hist.recovered(rec.name, routes)
+	}
+}
+
+// owned returns the prefixes of rec.list that rec holds.
+func (r *root) owned(rec *pairRec) []netip.Prefix {
+	var out []netip.Prefix
+	for _, p := range rec.list {
+		if recs := r.pp.claims[p]; len(recs) > 0 && recs[0] == rec {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// histDrop removes from the peer history the prefixes that a peer process no longer owns.
+func (r *root) histDrop(rec *pairRec, prev []netip.Prefix) {
+	for id, e := range r.hs.hist {
+		same := rec != nil && id.name == rec.name && (id.inst == rec.key.inst || slices.ContainsFunc(e.owned, func(p netip.Prefix) bool {
+			return slices.Contains(rec.list, p) || slices.Contains(prev, p)
+		}))
+		e.owned = slices.DeleteFunc(e.owned, func(p netip.Prefix) bool {
+			recs := r.pp.claims[p]
+			if len(recs) > 0 && recs[0].name == id.name && recs[0].key.inst == id.inst {
+				return false
+			}
+			if same {
+				return !slices.Contains(rec.list, p)
+			}
+			return len(recs) > 0 && recs[0].name != id.name
+		})
+		if len(e.owned) == 0 {
+			e.since = time.Time{}
+		}
+	}
 }
 
 // useEvery is the least time between two useMsg to one pair.
@@ -418,9 +469,20 @@ func (r *root) claim(rec *pairRec, list []netip.Prefix) {
 	rec.list = list
 }
 
-// removeDirect takes the direct peer of a pair that ends out of the binding: its routes, then its SAs.
+// removeDirect counts the end of a pair and takes its direct peer out of the binding.
 func (r *root) removeDirect(m removePeerMsg) {
-	if rec := r.pp.recs[m.p]; rec != nil && rec.peer != nil {
+	rec := r.pp.recs[m.p]
+	if rec != nil && !r.ending {
+		r.hs.ev.ends[m.cause]++
+		lost := rec.peer != nil && rec.st.direct
+		if lost {
+			r.hs.ev.lost++
+		}
+		if rec.open {
+			r.hs.hist.add(peerProc{rec.name, rec.key.inst}, r.owned(rec), time.Now(), lost)
+		}
+	}
+	if rec != nil && rec.peer != nil {
 		r.b.RemovePeer(rec.peer)
 		rec.peer, rec.routes = nil, nil
 	}
@@ -443,6 +505,7 @@ func (r *root) pairEnded(m pairEnded) {
 		delete(pp.byKey, rec.key)
 	}
 	r.claim(rec, nil)
+	r.histDrop(nil, nil)
 	// The next pair that lists a prefix of rec holds it now.
 	r.directRoutes()
 	if r.ending && len(pp.recs) == 0 && !pp.sessEnd {
@@ -458,7 +521,7 @@ func (r *root) pairEnded(m pairEnded) {
 func (r *root) endPairsOf(h *home) {
 	for _, rec := range r.pp.recs {
 		if rec.h == h {
-			r.endPair(rec, endMsg{})
+			r.endPair(rec, pairEndMsg{endSession, "local relay session ended"})
 		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -50,6 +51,7 @@ type dnode struct {
 	direct *Peer
 	own    []netip.Prefix
 	got    *capture // The packets of a driver with no pipe.
+	rec    *pktRecorder
 	taken  chan takenPkt
 }
 
@@ -99,7 +101,11 @@ func newDirect(t *testing.T, kind directRx, mtu int) (*dnode, *dnode) {
 			n.got = &capture{}
 			n.b.drv.Store(fakeDriver(n.b, n.got.deliver))
 		case directConsume, directWorkers:
-			useNetstack(t, n.node, channel.New(256, DefaultMTU, ""), 2, int(kind-directConsume)*2)
+			ep := channel.New(256, DefaultMTU, "")
+			n.rec = &pktRecorder{}
+			ep.Attach(n.rec)
+			t.Cleanup(ep.Close)
+			useNetstack(t, n.node, ep, 2, int(kind-directConsume)*2)
 		}
 	}
 	a.b.SetExported([]netip.Prefix{netip.PrefixFrom(advertised, 64).Masked()})
@@ -225,6 +231,17 @@ func settle(t *testing.T, f func() uint64) uint64 {
 		return v == last
 	}, 10*time.Second, time.Millisecond)
 	return v
+}
+
+func driverPkts(n *dnode) [][]byte {
+	if n.got != nil {
+		n.got.mu.Lock()
+		defer n.got.mu.Unlock()
+		return slices.Clone(n.got.got)
+	}
+	n.rec.mu.Lock()
+	defer n.rec.mu.Unlock()
+	return slices.Clone(n.rec.pkts)
 }
 
 // delivered returns the number of packets that the driver of n with no pipe got.
@@ -507,7 +524,9 @@ func TestHeadAfterInstall(t *testing.T) {
 	require.NoError(t, err)
 	_, heads, err := a.b.Tick(now)
 	require.NoError(t, err)
-	assert.Equal(t, []Head{{Src: base(ownA[0]), Dst: dst}}, heads)
+	require.Len(t, heads, 1)
+	assert.Equal(t, Head{Src: base(ownA[0]), Dst: dst, At: heads[0].At}, heads[0])
+	assert.WithinRange(t, heads[0].At, now, time.Now(), "the capture time")
 	_, heads, err = a.b.Tick(now)
 	require.NoError(t, err)
 	assert.Empty(t, heads, "a head goes out in one Tick")
@@ -684,6 +703,8 @@ func TestSetDirect(t *testing.T) {
 		c := rxCounts(b.direct, b.peer)
 		return c[0] == before[0]+1 && c[1] == before[1]+1
 	}, 5*time.Second, time.Millisecond)
+	require.Eventually(t, func() bool { return b.l.DirectStats().ReceivedPackets == 1 }, 5*time.Second, time.Millisecond,
+		"b counts a direct packet with no direct route")
 
 	// The route moves: the first peer drops it, then the second peer adds it. The second peer
 	// has no SA.

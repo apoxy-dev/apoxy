@@ -331,6 +331,13 @@ func (p *rxPipe) run() {
 				}
 				// The data frames of a relay session have no replay window: QUIC has its own.
 				if s.link != nil || p.accept(s.res[r.first:r.first+r.n]) {
+					if s.link == nil && b.directPeers.Load() != 0 {
+						for _, res := range s.res[r.first : r.first+r.n] {
+							if res.ok {
+								b.countDirectRx(res.inner, res.o)
+							}
+						}
+					}
 					p.j.push(r.pkb, r.w, r.n)
 					drops -= r.n
 				} else {

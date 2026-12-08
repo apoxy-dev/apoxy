@@ -188,6 +188,8 @@ type Binding struct {
 
 	stats counters
 	load  laneLoad
+
+	directPeers atomic.Int32
 }
 
 // SetSocketOptions sets the buffers of the agent socket uc and makes it accept
@@ -448,6 +450,7 @@ func (b *Binding) removeLocked(p *Peer) keys.Request {
 		}
 	} else {
 		b.setDirectRoutes(p, nil)
+		b.directPeers.Add(-1)
 	}
 	p.freeSlot()
 	req := p.rx.Revoke()
@@ -924,6 +927,9 @@ func (b *Binding) open(d *driver, r *rxReader, pkt []byte, from netip.AddrPort) 
 			b.stats.rxDrops.Add(1)
 		}
 		return
+	}
+	if r.link == nil && b.directPeers.Load() != 0 {
+		b.countDirectRx(inner, o)
 	}
 	r.queued.Store(true)
 	b.deliver(d, inner)

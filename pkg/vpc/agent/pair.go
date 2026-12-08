@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -324,11 +325,11 @@ func (p *pair) run() {
 		case <-timerC(p.openBy):
 			p.openBy = nil
 			if !p.open {
-				p.end(dp.PeerCloseCode_PEER_CLOSE_CODE_UNSPECIFIED, "channel did not open in time")
+				p.end(endOpenTimeout, dp.PeerCloseCode_PEER_CLOSE_CODE_UNSPECIFIED, "channel did not open in time")
 			}
 		case <-timerC(p.certEnd):
 			p.certEnd = nil
-			p.end(dp.PeerCloseCode_PEER_CLOSE_CODE_CERT, "peer cert expired")
+			p.end(endCert, dp.PeerCloseCode_PEER_CLOSE_CODE_CERT, "peer cert expired")
 		}
 	}
 	p.mb.Close()
@@ -343,7 +344,7 @@ func (p *pair) start() {
 	ln, err := p.tr.Listen(p.tlsConfig(false), peerQUIC)
 	if err != nil {
 		slog.Warn("Failed to start a peer channel", "peer", p.flow.peer, "error", err)
-		p.end(dp.PeerCloseCode_PEER_CLOSE_CODE_UNSPECIFIED, "")
+		p.end(endOther, dp.PeerCloseCode_PEER_CLOSE_CODE_UNSPECIFIED, "")
 		return
 	}
 	p.ln = ln
@@ -460,7 +461,7 @@ func (p *pair) handle(m any) {
 	case openOK:
 		p.opened(m)
 	case dupMsg:
-		p.end(dp.PeerCloseCode_PEER_CLOSE_CODE_DUPLICATE, "agent keeps another channel with this peer")
+		p.end(endDuplicate, dp.PeerCloseCode_PEER_CLOSE_CODE_DUPLICATE, "agent keeps another channel with this peer")
 	case heldMsg:
 		// An accept pair can be another agent with the prefix: it gets the time of a dial and a Hello
 		// after its last packet. A direct holder shows that the peer is live, so a shorter wait is enough.
@@ -470,14 +471,16 @@ func (p *pair) handle(m any) {
 		}
 		quiet := time.Since(time.Unix(0, p.ref.used.Load())) >= wait
 		if p.cur == nil && !p.committed && (p.dial || quiet) {
-			p.end(dp.PeerCloseCode_PEER_CLOSE_CODE_DUPLICATE, "agent keeps another channel with this peer")
+			p.end(endDuplicate, dp.PeerCloseCode_PEER_CLOSE_CODE_DUPLICATE, "agent keeps another channel with this peer")
 		}
 	case evictMsg:
-		p.end(dp.PeerCloseCode_PEER_CLOSE_CODE_UNSPECIFIED, "agent has too many peers")
+		p.end(endEvicted, dp.PeerCloseCode_PEER_CLOSE_CODE_UNSPECIFIED, "agent has too many peers")
 	case endMsg:
-		p.end(dp.PeerCloseCode_PEER_CLOSE_CODE_UNSPECIFIED, "agent stops")
+		p.end(endOther, dp.PeerCloseCode_PEER_CLOSE_CODE_UNSPECIFIED, "agent stops")
 	case identityMsg:
-		p.end(dp.PeerCloseCode_PEER_CLOSE_CODE_CERT, "agent cert changed")
+		p.end(endCert, dp.PeerCloseCode_PEER_CLOSE_CODE_CERT, "agent cert changed")
+	case pairEndMsg:
+		p.end(m.cause, dp.PeerCloseCode_PEER_CLOSE_CODE_UNSPECIFIED, m.reason)
 	case revocationsMsg:
 		p.revocations(m.v)
 	case candidatesMsg:
@@ -530,7 +533,7 @@ func (p *pair) handle(m any) {
 	case candsDone:
 		p.candCall = false
 		if m.err != nil {
-			p.end(dp.PeerCloseCode_PEER_CLOSE_CODE_UNSPECIFIED, fmt.Sprint("Candidates call failed: ", m.err))
+			p.end(connCause(m.err), dp.PeerCloseCode_PEER_CLOSE_CODE_UNSPECIFIED, fmt.Sprint("Candidates call failed: ", m.err))
 			return
 		}
 		p.sendCands()
@@ -773,7 +776,7 @@ func (p *pair) opened(m openOK) {
 	}
 	keys, err := p2p.NewProbeKeys(p.cur.qc.ConnectionState().TLS)
 	if err != nil {
-		p.end(dp.PeerCloseCode_PEER_CLOSE_CODE_UNSPECIFIED, "no probe keys")
+		p.end(endOther, dp.PeerCloseCode_PEER_CLOSE_CODE_UNSPECIFIED, "no probe keys")
 		return
 	}
 	p.open, p.peer, p.probeKeys = true, m.peer, keys
@@ -809,6 +812,23 @@ func (p *pair) opened(m openOK) {
 	p.sendCands()
 }
 
+// connCause returns the endCause for the error that ended a channel connection.
+func connCause(err error) endCause {
+	if errors.As(err, new(*quic.IdleTimeoutError)) {
+		return endIdleTimeout
+	}
+	var app *quic.ApplicationError
+	if errors.As(err, &app) && app.Remote {
+		switch app.ErrorCode {
+		case quic.ApplicationErrorCode(dp.PeerCloseCode_PEER_CLOSE_CODE_CERT):
+			return endCert
+		case quic.ApplicationErrorCode(dp.PeerCloseCode_PEER_CLOSE_CODE_DUPLICATE):
+			return endDuplicate
+		}
+	}
+	return endOther
+}
+
 // connEnded takes the end of a connection. The end of the channel ends the pair.
 func (p *pair) connEnded(m serveDone) {
 	c := m.c
@@ -816,7 +836,7 @@ func (p *pair) connEnded(m serveDone) {
 		return
 	}
 	if p.committed {
-		p.end(dp.PeerCloseCode_PEER_CLOSE_CODE_UNSPECIFIED, fmt.Sprint("channel ended: ", m.err))
+		p.end(connCause(cmp.Or(context.Cause(c.qc.Context()), m.err)), dp.PeerCloseCode_PEER_CLOSE_CODE_UNSPECIFIED, fmt.Sprint("channel ended: ", m.err))
 		return
 	}
 	p.cur = nil
@@ -863,7 +883,7 @@ func (p *pair) revocations(v *revLists) {
 	}
 	if p.committed {
 		slog.Info("Peer agent cert is revoked; closed its channel", "peer", c.name, "address", p.flow.peer)
-		p.end(dp.PeerCloseCode_PEER_CLOSE_CODE_CERT, "peer cert is revoked")
+		p.end(endCert, dp.PeerCloseCode_PEER_CLOSE_CODE_CERT, "peer cert is revoked")
 		return
 	}
 	p.drop(c, dp.PeerCloseCode_PEER_CLOSE_CODE_CERT, "peer cert is revoked")
@@ -878,7 +898,7 @@ func (p *pair) rekeyMsg(m rekeyMsg) {
 		return
 	}
 	if m.err != nil {
-		p.end(dp.PeerCloseCode_PEER_CLOSE_CODE_UNSPECIFIED, "failed to make receive SAs")
+		p.end(endOther, dp.PeerCloseCode_PEER_CLOSE_CODE_UNSPECIFIED, "failed to make receive SAs")
 		return
 	}
 	attempt := m.attempt
@@ -915,7 +935,7 @@ func (p *pair) keysDone(m keysDone) {
 	p.keyCall = false
 	switch {
 	case m.err != nil:
-		p.end(dp.PeerCloseCode_PEER_CLOSE_CODE_UNSPECIFIED, fmt.Sprint("Keys call failed: ", m.err))
+		p.end(connCause(m.err), dp.PeerCloseCode_PEER_CLOSE_CODE_UNSPECIFIED, fmt.Sprint("Keys call failed: ", m.err))
 		return
 	case len(m.refused) == 0:
 		delete(p.tries, m.attempt)
@@ -924,7 +944,7 @@ func (p *pair) keysDone(m keysDone) {
 			p.tryTests()
 		}
 	case p.tries[m.attempt]+1 >= maxRefusals:
-		p.end(dp.PeerCloseCode_PEER_CLOSE_CODE_UNSPECIFIED, "peer refused the SAs too many times")
+		p.end(endOther, dp.PeerCloseCode_PEER_CLOSE_CODE_UNSPECIFIED, "peer refused the SAs too many times")
 		return
 	default:
 		p.tries[m.attempt]++
@@ -1024,7 +1044,7 @@ func (p *pair) candsIn(m candsIn) {
 	p.peerRound, p.peerAddrs = m.m.GetRound(), addrs
 	p.sendFrom()
 	if !inPrefixes(list, p.flow.peer) {
-		p.end(dp.PeerCloseCode_PEER_CLOSE_CODE_UNSPECIFIED, "peer list does not hold the channel address")
+		p.end(endOther, dp.PeerCloseCode_PEER_CLOSE_CODE_UNSPECIFIED, "peer list does not hold the channel address")
 		return
 	}
 	if p.disc != nil {
@@ -1205,7 +1225,7 @@ func (p *pair) checkEnded(m checkEnded) {
 // end starts the one end sequence of the pair: the root removes the direct peer, the tasks end,
 // and the close task closes the channel with code, then the QUIC transport and the socket of the
 // pair. The pair sends no key operation after this.
-func (p *pair) end(code dp.PeerCloseCode, reason string) {
+func (p *pair) end(cause endCause, code dp.PeerCloseCode, reason string) {
 	if p.ending {
 		return
 	}
@@ -1215,7 +1235,7 @@ func (p *pair) end(code dp.PeerCloseCode, reason string) {
 	} else if reason != "" {
 		slog.Debug("Peer channel ends", "peer", p.flow.peer, "code", code, "reason", reason)
 	}
-	p.up.Send(removePeerMsg{p})
+	p.up.Send(removePeerMsg{p, cause})
 	p.cancel()
 	if d := p.disc; d != nil {
 		p.ref.disc.Store(nil)
