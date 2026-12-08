@@ -379,36 +379,57 @@ func TestMetricsStore_PushUnknownConnID(t *testing.T) {
 	assert.Empty(t, store.Results())
 }
 
-// TestReexportCollector_FiltersToTunnelFamilies pins which pushed families
-// reach the scrape. An agent gathers its whole registry, so the push carries
-// the Go runtime, process, client-go, and workqueue families as well; every
-// one of them would be multiplied by the number of connections the relay
-// holds, and nothing reads them.
-func TestReexportCollector_FiltersToTunnelFamilies(t *testing.T) {
+// TestReexportCollector_FiltersFamilies pins which pushed families reach the scrape
+// and their names there, in a registry that also has the process family of the server.
+func TestReexportCollector_FiltersFamilies(t *testing.T) {
 	cases := []struct {
 		name string
 		// family is the family name the agent pushed.
 		family string
-		// wantReexported is whether the scrape carries it.
-		wantReexported bool
+		// wantName is the family name on the scrape. Empty means it is dropped.
+		wantName string
 	}{
 		{
-			name:           "a tunnel family is re-exported",
-			family:         "tunnel_connections_active",
-			wantReexported: true,
+			name:     "a tunnel family keeps its name",
+			family:   "tunnel_connections_active",
+			wantName: "apoxy_tunnel_connections_active",
 		},
 		{
-			name:           "the agent info family is re-exported",
-			family:         "tunnel_agent_info",
-			wantReexported: true,
+			name:     "the agent info family keeps its name",
+			family:   "tunnel_agent_info",
+			wantName: "apoxy_tunnel_agent_info",
 		},
 		{
-			name:   "the Go runtime families are dropped",
-			family: "go_goroutines",
+			name:     "the resident memory of the agent is re-exported",
+			family:   "process_resident_memory_bytes",
+			wantName: "apoxy_tunnel_agent_process_resident_memory_bytes",
 		},
 		{
-			name:   "the process families are dropped",
-			family: "process_resident_memory_bytes",
+			name:     "the start time of the agent is re-exported",
+			family:   "process_start_time_seconds",
+			wantName: "apoxy_tunnel_agent_process_start_time_seconds",
+		},
+		{
+			name:     "the heap in use of the agent is re-exported",
+			family:   "go_memstats_heap_inuse_bytes",
+			wantName: "apoxy_tunnel_agent_go_memstats_heap_inuse_bytes",
+		},
+		{
+			name:     "the goroutine count of the agent is re-exported",
+			family:   "go_goroutines",
+			wantName: "apoxy_tunnel_agent_go_goroutines",
+		},
+		{
+			name:   "other process families are dropped",
+			family: "process_open_fds",
+		},
+		{
+			name:   "other Go runtime families are dropped",
+			family: "go_memstats_alloc_bytes",
+		},
+		{
+			name:   "a name that only begins with a re-exported runtime name is dropped",
+			family: "go_goroutines_peak",
 		},
 		{
 			name:   "the client-go families are dropped",
@@ -431,31 +452,62 @@ func TestReexportCollector_FiltersToTunnelFamilies(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			store := NewMetricsStore()
-			store.Register(StoreTarget{ConnID: "conn-1", TunnelNode: "node-1"})
+			store.Register(StoreTarget{
+				ConnID:         "conn-1",
+				TunnelNode:     "node-1",
+				AgentName:      "conn-1",
+				AgentProcessID: "proc-1",
+				ProjectID:      "project-1",
+			})
 			store.Push("conn-1", map[string]*dto.MetricFamily{
-				tc.family: fakeFamily(tc.family, dto.MetricType_GAUGE, 1),
+				tc.family: fakeFamily(tc.family, dto.MetricType_GAUGE, 7),
 			})
 
-			ch := make(chan prometheus.Metric, 100)
-			NewReexportCollector(store).Collect(ch)
-			close(ch)
+			// The server registry has its own process_resident_memory_bytes family.
+			server := prometheus.NewGauge(prometheus.GaugeOpts{
+				Name: "process_resident_memory_bytes",
+				Help: "Resident memory of the server.",
+			})
+			server.Set(1)
+			reg := prometheus.NewRegistry()
+			reg.MustRegister(server, NewReexportCollector(store))
+			families, err := reg.Gather()
+			require.NoError(t, err)
 
-			sawFamily, sawUptime := false, false
-			for m := range ch {
-				desc := m.Desc().String()
-				switch {
-				case strings.Contains(desc, "apoxy_"+connUptimeMetric):
-					sawUptime = true
-				case strings.Contains(desc, "apoxy_"+tc.family):
-					sawFamily = true
-				}
+			got := map[string]*dto.MetricFamily{}
+			for _, family := range families {
+				got[family.GetName()] = family
 			}
-
-			assert.Equal(t, tc.wantReexported, sawFamily,
-				"re-export of %q", tc.family)
-			assert.True(t, sawUptime,
+			assert.Contains(t, got, "apoxy_"+connUptimeMetric,
 				"the first-party conn uptime metric is emitted whatever the agent pushed")
-			assert.Equal(t, tc.wantReexported, ReexportsFamily(tc.family))
+			require.Contains(t, got, "process_resident_memory_bytes")
+			require.Len(t, got["process_resident_memory_bytes"].GetMetric(), 1)
+			assert.Len(t, got["process_resident_memory_bytes"].GetMetric()[0].GetLabel(), 0)
+			assert.Equal(t, 1.0, got["process_resident_memory_bytes"].GetMetric()[0].GetGauge().GetValue())
+			delete(got, "apoxy_"+connUptimeMetric)
+			delete(got, "process_resident_memory_bytes")
+
+			assert.Equal(t, tc.wantName != "", ReexportsFamily(tc.family))
+			if tc.wantName == "" {
+				assert.Empty(t, got, "a dropped family is not on the scrape")
+				return
+			}
+			require.Len(t, got, 1)
+			require.Contains(t, got, tc.wantName)
+			samples := got[tc.wantName].GetMetric()
+			require.Len(t, samples, 1)
+			assert.Equal(t, 7.0, samples[0].GetGauge().GetValue())
+			labels := map[string]string{}
+			for _, lp := range samples[0].GetLabel() {
+				labels[lp.GetName()] = lp.GetValue()
+			}
+			assert.Equal(t, map[string]string{
+				"tunnel_node":      "node-1",
+				"agent":            "conn-1",
+				"conn_id":          "conn-1",
+				"agent_process_id": "proc-1",
+				"project_id":       "project-1",
+			}, labels)
 		})
 	}
 }

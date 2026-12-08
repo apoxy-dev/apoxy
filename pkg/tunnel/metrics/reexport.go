@@ -21,15 +21,13 @@ const (
 	labelAgentProcessID = "agent_process_id"
 	labelProjectID      = "project_id"
 
-	// reexportFamilyPrefix limits the re-export to the tunnel metric families.
-	// An agent gathers its whole controller-runtime registry and pushes all of
-	// it — go_*, process_*, client-go, workqueue — and every family the
-	// collector re-emits is multiplied by the number of connections the relay
-	// holds, so re-exporting the rest costs a lot of series and says nothing
-	// about the tunnel. Only the tunnel_* families have readers: dashboards and
-	// tests query apoxy_tunnel_*. The tunnelproxy re-export runs through this
-	// same collector, so it is filtered the same way, on purpose.
+	// reexportFamilyPrefix and agentRuntimeFamilies limit which families are
+	// re-exported, because each connection adds its own copy of each series.
 	reexportFamilyPrefix = "tunnel_"
+
+	// agentRuntimeFamilyPrefix goes before the name of each agentRuntimeFamilies
+	// family, so the name is not the name of the same family of the server.
+	agentRuntimeFamilyPrefix = "tunnel_agent_"
 
 	// connUptimeMetric is the first-party per-connection uptime metric emitted
 	// by the ReexportCollector (computed from StoreResult.RegisteredAt). Unlike
@@ -51,10 +49,28 @@ var targetLabelNames = []string{
 	labelProjectID,
 }
 
+// agentRuntimeFamilies are the process and Go runtime gauges of the agent to re-export.
+// Each family adds one series for each connection.
+var agentRuntimeFamilies = map[string]bool{
+	"process_resident_memory_bytes": true,
+	"process_start_time_seconds":    true,
+	"go_memstats_heap_inuse_bytes":  true,
+	"go_goroutines":                 true,
+}
+
 // ReexportsFamily reports whether a pushed metric family is re-exported. See
 // reexportFamilyPrefix for why the rest of an agent's registry is dropped.
 func ReexportsFamily(name string) bool {
-	return strings.HasPrefix(name, reexportFamilyPrefix)
+	return strings.HasPrefix(name, reexportFamilyPrefix) || agentRuntimeFamilies[name]
+}
+
+// reexportedName returns the name of a re-exported family before the collector
+// prefix: agentRuntimeFamilyPrefix and the name for an agentRuntimeFamilies family.
+func reexportedName(name string) string {
+	if agentRuntimeFamilies[name] {
+		return agentRuntimeFamilyPrefix + name
+	}
+	return name
 }
 
 func targetLabelValues(t StoreTarget) []string {
@@ -147,7 +163,7 @@ func (c *ReexportCollector) collectResult(
 		if !ReexportsFamily(name) {
 			continue
 		}
-		prefixedName := c.prefix + name
+		prefixedName := c.prefix + reexportedName(name)
 		for _, m := range family.Metric {
 			pm, err := c.toPrometheusMetric(prefixedName, family.GetType(), m, targetValues)
 			if err != nil {
