@@ -22,7 +22,7 @@ const (
 	// defaultKeepAlivePeriod is the keepalive probe interval.
 	defaultKeepAlivePeriod = 30 * time.Second
 	// defaultIdleTimeout is the deterministic backstop: a proxied connection
-	// with zero application bytes in EITHER direction for this long is
+	// with no TCP bytes or UDP datagrams in EITHER direction for this long is
 	// force-closed, EVEN IF TCP keepalive shows the peer is still alive. It is
 	// therefore sized generously — far longer than typical app-level keepalive
 	// intervals (ws pings, gRPC keepalive, SSH ServerAlive) so that sessions
@@ -60,9 +60,8 @@ func defaultConfig() *config {
 // Option configures a ProxyServer's connection lifecycle.
 type Option func(*config)
 
-// WithIdleTimeout bounds how long a proxied connection may transfer zero bytes
-// in either direction before it is force-closed. A non-positive value disables
-// the idle backstop (keepalive and any max-lifetime still apply).
+// WithIdleTimeout closes a proxied connection after this time without TCP bytes or
+// UDP datagrams of its association. A non-positive value disables the idle limit.
 func WithIdleTimeout(d time.Duration) Option {
 	return func(c *config) { c.idleTimeout = d }
 }

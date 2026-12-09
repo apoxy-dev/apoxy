@@ -2,6 +2,7 @@ package socksproxy
 
 import (
 	"net"
+	"sync"
 	"time"
 )
 
@@ -75,6 +76,9 @@ type deadlineGuard struct {
 	idle    time.Duration
 	maxLife time.Duration
 	start   time.Time
+	// mu keeps the order of updates from many goroutines, so that the deadline
+	// does not move back.
+	mu sync.Mutex
 }
 
 func newDeadlineGuard(cfg *config, start time.Time) *deadlineGuard {
@@ -95,6 +99,8 @@ func (g *deadlineGuard) touch(conn net.Conn) {
 		return
 	}
 
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	deadline, ok := computeConnDeadline(g.start, g.idle, g.maxLife, time.Now())
 	if !ok {
 		return

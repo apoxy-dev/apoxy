@@ -67,6 +67,17 @@ func NewServer(addr string, upstream network.Network, fallback network.Network, 
 		opt(cfg)
 	}
 
+	// Set up the context for the proxy server
+	proxyCtx, proxyCtxCancel := context.WithCancel(context.Background())
+
+	s := &ProxyServer{
+		Addr:           addr,
+		proxyCtx:       proxyCtx,
+		proxyCtxCancel: proxyCtxCancel,
+		cfg:            cfg,
+		conns:          make(map[*downstreamConnWrapper]struct{}),
+	}
+
 	d := &dialer{upstream: upstream, fallback: fallback, cfg: cfg}
 	options := []socks5.Option{
 		socks5.WithDialAndRequest(d.DialContext),
@@ -79,19 +90,46 @@ func NewServer(addr string, upstream network.Network, fallback network.Network, 
 		socks5.WithLogger(&logger{}),
 		// No auth as we'll be binding exclusively to a local interface.
 		socks5.WithAuthMethods([]socks5.Authenticator{&authTracker{authenticator: socks5.NoAuthAuthenticator{}}}),
+		socks5.WithRule(&associateRule{RuleSet: socks5.NewPermitAll(), srv: s}),
 	}
+	s.server = socks5.NewServer(options...)
+	return s
+}
 
-	// Set up the context for the proxy server
-	proxyCtx, proxyCtxCancel := context.WithCancel(context.Background())
+// controlConnKey is the context key of the control connection of a UDP ASSOCIATE.
+type controlConnKey struct{}
 
-	return &ProxyServer{
-		Addr:           addr,
-		server:         socks5.NewServer(options...),
-		proxyCtx:       proxyCtx,
-		proxyCtxCancel: proxyCtxCancel,
-		cfg:            cfg,
-		conns:          make(map[*downstreamConnWrapper]struct{}),
+// associateRule permits the same commands as the default rule set. For a UDP
+// ASSOCIATE it gives the control connection to the UDP dials in the context.
+type associateRule struct {
+	socks5.RuleSet
+	srv *ProxyServer
+}
+
+func (r *associateRule) Allow(ctx context.Context, req *socks5.Request) (context.Context, bool) {
+	ctx, ok := r.RuleSet.Allow(ctx, req)
+	if ok && req.Command == statute.CommandAssociate {
+		if c := r.srv.findConn(req.RemoteAddr); c != nil {
+			ctx = context.WithValue(ctx, controlConnKey{}, c)
+		}
 	}
+	return ctx, ok
+}
+
+// findConn returns the tracked connection with this remote address object, or
+// nil. The match is by identity, so a new connection with the same address does not match.
+func (s *ProxyServer) findConn(remote net.Addr) *downstreamConnWrapper {
+	if remote == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for c := range s.conns {
+		if c.remote == remote {
+			return c
+		}
+	}
+	return nil
 }
 
 func (s *ProxyServer) Close() error {
@@ -189,6 +227,7 @@ func (l *connTrackingListener) Accept() (net.Conn, error) {
 		activeConns: &s.activeConns,
 		startTime:   now,
 		remoteAddr:  remoteAddr,
+		remote:      conn.RemoteAddr(),
 		guard:       newDeadlineGuard(s.cfg, now),
 	}
 	wrapped.onClose = func() { s.untrackConn(wrapped) }
@@ -208,6 +247,7 @@ type downstreamConnWrapper struct {
 	activeConns  *int64
 	startTime    time.Time
 	remoteAddr   string
+	remote       net.Addr
 	bytesRead    int64
 	bytesWritten int64
 	destType     string // Set by dialer
@@ -229,6 +269,11 @@ func (c *downstreamConnWrapper) Write(b []byte) (int, error) {
 	n, err := c.Conn.Write(b)
 	atomic.AddInt64(&c.bytesWritten, int64(n))
 	return n, err
+}
+
+// markActive moves the idle deadline forward, as a Read or Write does.
+func (c *downstreamConnWrapper) markActive() {
+	c.guard.touch(c.Conn)
 }
 
 func (c *downstreamConnWrapper) Close() error {
@@ -270,6 +315,9 @@ type upstreamConnWrapper struct {
 	startTime    time.Time
 	guard        *deadlineGuard
 	dialAddr     net.Addr
+	// control is the control connection of the UDP ASSOCIATE that dialed this
+	// connection, or nil. Each datagram counts as activity of it.
+	control *downstreamConnWrapper
 	// UDP ASSOCIATE can close a connection two times, so the close steps run once.
 	closeOnce sync.Once
 	closeErr  error
@@ -282,17 +330,30 @@ func (c *upstreamConnWrapper) Read(b []byte) (int, error) {
 		atomic.AddInt64(&c.bytesRead, int64(n))
 		SocksBytesTransferred.WithLabelValues("received", c.destType).Add(float64(n))
 	}
+	if err == nil {
+		c.markControlActive()
+	}
 	return n, err
 }
 
 func (c *upstreamConnWrapper) Write(b []byte) (int, error) {
 	c.guard.touch(c.Conn)
+	// The datagram of the client is activity when the send starts.
+	c.markControlActive()
 	n, err := c.Conn.Write(b)
 	if n > 0 {
 		atomic.AddInt64(&c.bytesWritten, int64(n))
 		SocksBytesTransferred.WithLabelValues("sent", c.destType).Add(float64(n))
 	}
 	return n, err
+}
+
+// markControlActive keeps the control connection of a UDP ASSOCIATE open while
+// its datagrams flow.
+func (c *upstreamConnWrapper) markControlActive() {
+	if c.control != nil {
+		c.control.markActive()
+	}
 }
 
 // RemoteAddr returns the dialed address when the connection has none. A closed
@@ -342,6 +403,12 @@ type dialer struct {
 
 func (d *dialer) DialContext(ctx context.Context, network, address string, req *socks5.Request) (net.Conn, error) {
 	logger := slog.With(slog.String("address", address))
+	// A dial of a UDP ASSOCIATE starts for a datagram of the client, which is
+	// activity before the DNS lookup.
+	control, _ := ctx.Value(controlConnKey{}).(*downstreamConnWrapper)
+	if control != nil {
+		control.markActive()
+	}
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
 		logger.Error("Failed to parse address", slog.Any("error", err))
@@ -466,6 +533,7 @@ func (d *dialer) DialContext(ctx context.Context, network, address string, req *
 		startTime: dialStart,
 		guard:     newDeadlineGuard(d.cfg, dialStart),
 		dialAddr:  dialedAddr{network: network, address: target},
+		control:   control,
 	}, nil
 }
 
