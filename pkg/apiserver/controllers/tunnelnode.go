@@ -75,7 +75,7 @@ func (r *TunnelNodeReconciler) isNewTokenNeeded(
 		return true, nil
 	}
 
-	claims, err := r.validator.Validate(credentials.Token)
+	claims, err := r.validator.Validate(ctx, subj, credentials.Token)
 	if err != nil { // Not supposed to happen so log the issue
 		log.Error(err, "Token validation failed")
 		return true, nil

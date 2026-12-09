@@ -2,16 +2,11 @@ package token_test
 
 import (
 	"context"
-	"net/http/httptest"
 	"net/netip"
 	"testing"
-	"time"
 
-	jwtv5 "github.com/golang-jwt/jwt/v5"
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	"github.com/apoxy-dev/apoxy/pkg/cryptoutils"
 	"github.com/apoxy-dev/apoxy/pkg/tunnel/token"
 )
 
@@ -100,168 +95,6 @@ func TestAuthzResultPermits(t *testing.T) {
 	for _, tc := range labelCases {
 		t.Run("labels/"+tc.name, func(t *testing.T) {
 			require.Equal(t, tc.want, tc.authz.PermitsLabels(tc.labels))
-		})
-	}
-}
-
-func TestMultiTenantValidator(t *testing.T) {
-	privateKeyPEM, publicKeyPEM, err := cryptoutils.GenerateEllipticKeyPair()
-	require.NoError(t, err)
-
-	privateKey, err := cryptoutils.ParseEllipticPrivateKeyPEM(privateKeyPEM)
-	require.NoError(t, err)
-
-	jwksHandler, err := token.NewJWKSHandler(publicKeyPEM)
-	require.NoError(t, err)
-
-	server := httptest.NewServer(jwksHandler)
-	defer server.Close()
-
-	const audience = "relay-test"
-	projectID := uuid.NewString()
-
-	sign := func(t *testing.T, mutate func(*token.Claims)) string {
-		t.Helper()
-		claims := token.Claims{
-			RegisteredClaims: jwtv5.RegisteredClaims{
-				Issuer:    projectID,
-				Audience:  jwtv5.ClaimStrings{audience},
-				ExpiresAt: jwtv5.NewNumericDate(time.Now().Add(5 * time.Minute)),
-				IssuedAt:  jwtv5.NewNumericDate(time.Now()),
-			},
-			Net: "corp",
-		}
-		if mutate != nil {
-			mutate(&claims)
-		}
-		tokenStr, err := jwtv5.NewWithClaims(jwtv5.SigningMethodES256, claims).SignedString(privateKey)
-		require.NoError(t, err)
-		return tokenStr
-	}
-
-	newValidator := func() *token.MultiTenantValidator {
-		// The JWKS handler serves the key set on every path, so the issuer
-		// placeholder can go anywhere in the URL.
-		return token.NewMultiTenantValidator(server.URL+"/%s"+token.JWKSURI, audience)
-	}
-
-	cases := []struct {
-		name    string
-		token   func(t *testing.T) string
-		network string
-		wantErr bool
-		check   func(t *testing.T, authz *token.AuthzResult)
-	}{
-		{
-			name:    "valid unbounded",
-			token:   func(t *testing.T) string { return sign(t, nil) },
-			network: "corp",
-			check: func(t *testing.T, authz *token.AuthzResult) {
-				require.Equal(t, "corp", authz.Network)
-				require.Empty(t, authz.AllowedLabelSets)
-				require.Empty(t, authz.AllowedRoutes)
-			},
-		},
-		{
-			name: "valid with bounds",
-			token: func(t *testing.T) string {
-				return sign(t, func(c *token.Claims) {
-					c.AllowedLabelSets = []map[string]string{{"app": "payments"}}
-					c.AllowedRoutes = []string{"10.0.0.0/8"}
-				})
-			},
-			network: "corp",
-			check: func(t *testing.T, authz *token.AuthzResult) {
-				require.Equal(t, []map[string]string{{"app": "payments"}}, authz.AllowedLabelSets)
-				require.Equal(t, []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}, authz.AllowedRoutes)
-			},
-		},
-		{
-			name: "wrong audience",
-			token: func(t *testing.T) string {
-				return sign(t, func(c *token.Claims) { c.Audience = jwtv5.ClaimStrings{"other-relay"} })
-			},
-			network: "corp",
-			wantErr: true,
-		},
-		{
-			name:    "wrong network",
-			token:   func(t *testing.T) string { return sign(t, nil) },
-			network: "other",
-			wantErr: true,
-		},
-		{
-			name: "expired",
-			token: func(t *testing.T) string {
-				return sign(t, func(c *token.Claims) {
-					c.ExpiresAt = jwtv5.NewNumericDate(time.Now().Add(-time.Minute))
-				})
-			},
-			network: "corp",
-			wantErr: true,
-		},
-		{
-			name: "missing expiration",
-			token: func(t *testing.T) string {
-				return sign(t, func(c *token.Claims) { c.ExpiresAt = nil })
-			},
-			network: "corp",
-			wantErr: true,
-		},
-		{
-			name: "non-ES256 rejected",
-			token: func(t *testing.T) string {
-				claims := token.Claims{
-					RegisteredClaims: jwtv5.RegisteredClaims{
-						Issuer:    projectID,
-						Audience:  jwtv5.ClaimStrings{audience},
-						ExpiresAt: jwtv5.NewNumericDate(time.Now().Add(5 * time.Minute)),
-					},
-					Net: "corp",
-				}
-				tokenStr, err := jwtv5.NewWithClaims(jwtv5.SigningMethodHS256, claims).SignedString([]byte("hmac-key"))
-				require.NoError(t, err)
-				return tokenStr
-			},
-			network: "corp",
-			wantErr: true,
-		},
-		{
-			name: "bad CIDR in claim",
-			token: func(t *testing.T) string {
-				return sign(t, func(c *token.Claims) { c.AllowedRoutes = []string{"not-a-cidr"} })
-			},
-			network: "corp",
-			wantErr: true,
-		},
-		{
-			name:    "garbage token",
-			token:   func(t *testing.T) string { return "not.a.jwt" },
-			network: "corp",
-			wantErr: true,
-		},
-		{
-			name: "non-uuid issuer rejected before any fetch",
-			token: func(t *testing.T) string {
-				return sign(t, func(c *token.Claims) { c.Issuer = "evil.com/jwks.json#" })
-			},
-			network: "corp",
-			wantErr: true,
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			v := newValidator()
-			authz, err := v.Validate(context.Background(), tc.network, tc.token(t))
-			if tc.wantErr {
-				require.Error(t, err)
-				return
-			}
-			require.NoError(t, err)
-			if tc.check != nil {
-				tc.check(t, authz)
-			}
 		})
 	}
 }

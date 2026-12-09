@@ -193,12 +193,16 @@ type stubQUICConn struct{}
 
 func (stubQUICConn) CloseWithError(quic.ApplicationErrorCode, string) error { return nil }
 
-// stubValidator accepts any token and reports a fixed subject.
+// stubValidator accepts any token and reports a fixed subject, or the tunnel that the server
+// gives when the subject is empty.
 type stubValidator struct {
 	subject string
 }
 
-func (v stubValidator) Validate(string) (jwt.Claims, error) {
+func (v stubValidator) Validate(_ context.Context, tunnel, _ string) (jwt.Claims, error) {
+	if v.subject == "" {
+		return jwt.RegisteredClaims{Subject: tunnel}, nil
+	}
 	return jwt.RegisteredClaims{Subject: v.subject}, nil
 }
 

@@ -33,7 +33,7 @@ func TestInMemoryValidator(t *testing.T) {
 		authToken, _, err := issuer.IssueToken(subject, time.Minute*5)
 		require.NoError(t, err)
 
-		claims, err := validator.Validate(authToken)
+		claims, err := validator.Validate(context.Background(), subject, authToken)
 		require.NoError(t, err)
 
 		sub, err := claims.GetSubject()
@@ -53,7 +53,7 @@ func TestInMemoryValidator(t *testing.T) {
 		}).SignedString(privateKey)
 		require.NoError(t, err)
 
-		_, err = validator.Validate(authToken)
+		_, err = validator.Validate(context.Background(), subject, authToken)
 		require.Error(t, err)
 	})
 }
@@ -80,7 +80,7 @@ func TestRemoteValidator(t *testing.T) {
 		authToken, _, err := issuer.IssueToken(subject, time.Minute*5)
 		require.NoError(t, err)
 
-		_, err = validator.Validate(authToken)
+		_, err = validator.Validate(context.Background(), subject, authToken)
 		require.NoError(t, err)
 	})
 }

@@ -877,10 +877,14 @@ func (t *TunnelServer) makeSingleConnectHandler(ctx context.Context, qConn connC
 			return
 		}
 
-		claims, err := t.jwtValidator.Validate(authToken)
+		claims, err := t.jwtValidator.Validate(r.Context(), tunUID.String(), authToken)
 		if err != nil {
 			logger.Error("Failed to validate token", slog.String("reason", tokenFailureReason(err)))
-			metrics.TunnelConnectionFailures.WithLabelValues("invalid_token").Inc()
+			failure := "invalid_token"
+			if errors.Is(err, jwt.ErrTokenInvalidSubject) {
+				failure = "token_subject_mismatch"
+			}
+			metrics.TunnelConnectionFailures.WithLabelValues(failure).Inc()
 			rejectConnect(w, r, http.StatusForbidden)
 			return
 		}
@@ -1250,8 +1254,8 @@ func (t *TunnelServer) CloseConnection(connID string) {
 
 // CloseConnectionsByName closes all active connections for the TunnelNode with the given name.
 // WARNING: In multi-tenant environments, multiple TunnelNodes across different
-// projects can share the same name. Prefer CloseConnectionsByUID to avoid
-// cross-project collisions.
+// tenants can share the same name. Prefer CloseConnectionsByUID to avoid
+// cross-tenant collisions.
 func (t *TunnelServer) CloseConnectionsByName(name string) {
 	t.conns.ForEach(func(connID string, c *conn) bool {
 		if c.obj.Name == name {
@@ -1274,7 +1278,7 @@ func (t *TunnelServer) CloseConnectionsByName(name string) {
 
 // CloseConnectionsByUID closes all active connections for the TunnelNode with
 // the given UID. This is safe in multi-tenant environments where multiple
-// projects may have TunnelNodes with the same name but different UIDs.
+// tenants may have TunnelNodes with the same name but different UIDs.
 func (t *TunnelServer) CloseConnectionsByUID(uid string) {
 	t.conns.ForEach(func(connID string, c *conn) bool {
 		if string(c.obj.UID) == uid {

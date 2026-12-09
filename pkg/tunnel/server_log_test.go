@@ -85,7 +85,7 @@ func captureLogs(t *testing.T) *syncBuffer {
 // refuseValidator refuses each token.
 type refuseValidator struct{}
 
-func (refuseValidator) Validate(string) (jwt.Claims, error) {
+func (refuseValidator) Validate(context.Context, string, string) (jwt.Claims, error) {
 	return nil, errors.New("token signature is invalid")
 }
 
@@ -162,7 +162,7 @@ func TestConnectDoesNotLogToken(t *testing.T) {
 		{
 			name:      "a request whose agent status write fails",
 			known:     true,
-			validator: stubValidator{subject: tunUID.String()},
+			validator: stubValidator{},
 			wantCode:  http.StatusServiceUnavailable,
 			wantLog:   "Failed to add the agent to the tunnel node status",
 		},

@@ -17,8 +17,8 @@ import (
 
 // JWTValidator validates JWT tokens.
 type JWTValidator interface {
-	// Validate validates the token and returns its claims.
-	Validate(tokenStr string) (jwt.Claims, error)
+	// Validate validates the token of the tunnel and returns its claims.
+	Validate(ctx context.Context, tunnel, tokenStr string) (jwt.Claims, error)
 }
 
 // Validator extends JWTValidator with the ability to retrieve the public key.
@@ -74,7 +74,7 @@ func NewInMemoryValidator(publicKeyPEM []byte) (*InMemoryValidator, error) {
 }
 
 // Validate validates the token is valid.
-func (v *InMemoryValidator) Validate(tokenStr string) (jwt.Claims, error) {
+func (v *InMemoryValidator) Validate(_ context.Context, _, tokenStr string) (jwt.Claims, error) {
 	return validate(func(token *jwt.Token) (any, error) {
 		return v.publicKey, nil
 	}, tokenStr)
@@ -102,7 +102,7 @@ func NewRemoteValidator(ctx context.Context, urls []string) (*RemoteValidator, e
 }
 
 // Validate validates the token is valid.
-func (v *RemoteValidator) Validate(tokenStr string) (jwt.Claims, error) {
+func (v *RemoteValidator) Validate(_ context.Context, _, tokenStr string) (jwt.Claims, error) {
 	return validate(func(token *jwt.Token) (any, error) {
 		key, err := v.rkf.Keyfunc(token)
 		if err != nil {
