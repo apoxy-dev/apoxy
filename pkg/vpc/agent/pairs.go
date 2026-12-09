@@ -469,7 +469,8 @@ func (r *root) claim(rec *pairRec, list []netip.Prefix) {
 	rec.list = list
 }
 
-// removeDirect counts the end of a pair and takes its direct peer out of the binding.
+// removeDirect counts the end of a pair and takes its direct peer out of the binding, at a loss or at
+// the end of the pair.
 func (r *root) removeDirect(m removePeerMsg) {
 	rec := r.pp.recs[m.p]
 	if rec != nil && !r.ending {

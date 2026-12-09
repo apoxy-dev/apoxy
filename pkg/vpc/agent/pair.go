@@ -278,18 +278,13 @@ type pair struct {
 	// The path manager: discovery and the check are child processes of the pair.
 	role    probeRole
 	disc    *discovery
-	chk     *check // The check of the direct path, or nil.
-	checks  int    // The checks that did not end yet.
-	counter uint64 // The BFD counters of the last check that ended.
-	highest uint64
+	chk     *check                           // The check of the direct path until it ends, or nil.
 	txReady bool                             // Apply of the SAs of the peer returned with no refusal.
 	rxReady bool                             // The peer took the offer of this side with no refusal.
 	runOn   bool                             // A probe run of a round or a challenge runs.
 	passed  map[netip.AddrPort]time.Duration // Addresses that passed an outer probe, with the RTT.
 	order   []netip.AddrPort                 // The addresses of passed, the first one first.
 	testing map[netip.AddrPort]bool          // The PSP tests that run.
-	next    netip.AddrPort                   // A tested address that waits for the end of the last check.
-	nextRTT time.Duration
 }
 
 func newPair(a *Agent, up *proc.Mailbox, st pairStart) *pair {
@@ -313,7 +308,7 @@ func (p *pair) task(f func() any) {
 
 func (p *pair) run() {
 	p.start()
-	for !p.ending || p.tasks > 0 || !p.removed || p.disc != nil || p.checks > 0 {
+	for !p.ending || p.tasks > 0 || !p.removed || p.disc != nil || p.chk != nil {
 		select {
 		case <-p.mb.Wake():
 			for _, m := range p.mb.Take() {
@@ -406,6 +401,10 @@ func (p *pair) handle(m any) {
 		return
 	case peerRemoved:
 		p.removed = true
+		if !p.ending {
+			// The direct peer and its routes are out after a loss, so the close goes on the relay route.
+			p.end(endOther, dp.PeerCloseCode_PEER_CLOSE_CODE_UNSPECIFIED, "direct path lost")
+		}
 		return
 	case discEnded:
 		if m.d == p.disc {
@@ -413,7 +412,9 @@ func (p *pair) handle(m any) {
 		}
 		return
 	case checkEnded:
-		p.checkEnded(m)
+		if m.c == p.chk {
+			p.chk = nil
+		}
 		return
 	case checkSend:
 		if !p.ending && m.c == p.chk && p.st.direct {
@@ -1157,12 +1158,10 @@ func (p *pair) tested(m discTested) {
 	rtt := p.passed[m.addr]
 	p.forget(m.addr)
 	switch {
-	case p.st.direct || p.next.IsValid():
+	case p.st.direct, p.chk != nil:
+		// A pair has one check: after a loss it ends.
 	case !m.ok:
 		p.st.reason = ReasonPSPTestFailed
-	case p.checks > 0:
-		// The new check continues the counters of the last one, so it waits for its end.
-		p.next, p.nextRTT = m.addr, rtt
 	default:
 		p.install(m.addr, rtt)
 	}
@@ -1188,38 +1187,21 @@ func (p *pair) install(addr netip.AddrPort, rtt time.Duration) {
 	clear(p.passed)
 	clear(p.testing)
 	p.order = nil
-	p.chk = newPairCheck(p.mb, p.role, probeMTU(p.b), checkTx, p.counter, p.highest)
-	p.checks++
+	p.chk = newPairCheck(p.mb, p.role, probeMTU(p.b), checkTx)
 	go p.chk.run(nil)
-	p.disc.mb.Send(discDirect{on: true})
+	p.disc.mb.Send(discDirect{})
 	slog.Info("Opened a direct path to a peer agent", "peer", p.cur.name, "address", addr, "rtt", rtt)
 }
 
-// lost takes the loss of the direct path: the routes go out, and data goes on the relay route.
-// The SAs stay for a return, and a new install needs the PSP test again.
+// lost takes the loss of the direct path: the root takes the routes and the direct peer out, then
+// the pair ends at peerRemoved. The next packet to the peer starts a new pair on the relay route.
 func (p *pair) lost(c *check) {
-	if c != p.chk {
+	if c != p.chk || p.ending {
 		return
 	}
-	slog.Info("Lost the direct path to a peer agent; its data goes on the relay route", "peer", p.cur.name, "address", p.st.addr)
-	p.chk = nil
-	c.mb.Send(endMsg{})
 	p.st.direct, p.st.addr, p.st.rtt = false, netip.AddrPort{}, 0
-	p.disc.mb.Send(discDirect{on: false})
 	p.status()
-}
-
-// checkEnded takes the counters of a check that ended. A tested address that waited installs.
-func (p *pair) checkEnded(m checkEnded) {
-	p.checks--
-	p.counter, p.highest = max(p.counter, m.counter), max(p.highest, m.highest)
-	if next := p.next; next.IsValid() && p.checks == 0 {
-		p.next = netip.AddrPort{}
-		if !p.ending && !p.st.direct {
-			p.install(next, p.nextRTT)
-			p.status()
-		}
-	}
+	p.up.Send(removePeerMsg{p, endOther})
 }
 
 // end starts the one end sequence of the pair: the root removes the direct peer, the tasks end,
@@ -1235,14 +1217,16 @@ func (p *pair) end(cause endCause, code dp.PeerCloseCode, reason string) {
 	} else if reason != "" {
 		slog.Debug("Peer channel ends", "peer", p.flow.peer, "code", code, "reason", reason)
 	}
-	p.up.Send(removePeerMsg{p, cause})
+	// After a loss, lost sent the removal already. The root counts one end for each removal.
+	if p.st.direct || p.chk == nil {
+		p.up.Send(removePeerMsg{p, cause})
+	}
 	p.cancel()
 	if d := p.disc; d != nil {
 		p.ref.disc.Store(nil)
 		d.mb.Send(endMsg{})
 	}
 	if c := p.chk; c != nil {
-		p.chk = nil
 		c.mb.Send(endMsg{})
 	}
 	for _, t := range []*time.Timer{p.retry, p.openBy, p.certEnd} {

@@ -95,6 +95,39 @@ func headTo(r *root, pfx netip.Prefix, at time.Time) {
 	r.head(psp.Head{Src: f.own, Dst: f.peer, At: at}, time.Now())
 }
 
+// bfdLoss gives r the messages of a direct pair at a BFD loss, in the order that the pair sends
+// them. With endFirst, the pair ends for a different cause before peerRemoved comes.
+func bfdLoss(t *testing.T, r *root, h *home, endFirst bool) {
+	b := addRec(t, r, "b", 1, pb1)
+	setDirect(r, b, true)
+	p := b.p
+	p.up, p.cancel, p.chk, p.st, p.sent = proc.NewMailbox(0), func() {}, &check{mb: proc.NewMailbox(0)}, b.st, b.st
+	toRoot := func() {
+		for _, m := range p.up.Take() {
+			r.handle(m)
+		}
+	}
+	p.lost(p.chk)
+	require.False(t, p.ending, "the pair waits for peerRemoved")
+	if endFirst {
+		p.end(endIdleTimeout, dp.PeerCloseCode_PEER_CLOSE_CODE_UNSPECIFIED, "channel ended")
+	}
+	toRoot()
+	for _, m := range p.mb.Take() {
+		if m, ok := m.(peerRemoved); ok {
+			p.handle(m)
+		}
+	}
+	toRoot()
+	require.True(t, p.ending && p.removed, "the pair ends at peerRemoved")
+	r.pairEnded(pairEnded{p})
+	got := r.buildHealth(h, time.Now()).Recent
+	assert.Equal(t, [4]uint32{1, 1, 1, 0}, [4]uint32{got.DirectOpened, got.DirectLost, got.PairEndOther, got.PairEndIdleTimeout})
+	e := r.hs.hist[peerProc{"b", 1}]
+	require.NotNil(t, e)
+	assert.Len(t, e.losses, 1, "one loss in the peer history")
+}
+
 func gauge(name string, v float64) *dto.MetricFamily {
 	return &dto.MetricFamily{Name: proto.String(name), Metric: []*dto.Metric{{Gauge: &dto.Gauge{Value: proto.Float64(v)}}}}
 }
@@ -209,6 +242,14 @@ func TestHealth(t *testing.T) {
 				assert.Equal(t, want, connCause(err), "%v", err)
 			}
 		},
+	}, {
+		name:   "a BFD loss ends the pair: one loss, one end",
+		routes: []netip.Prefix{pb1},
+		run:    func(t *testing.T, r *root, h *home) { bfdLoss(t, r, h, false) },
+	}, {
+		name:   "a BFD loss, then an end before the removal: one loss, one end",
+		routes: []netip.Prefix{pb1},
+		run:    func(t *testing.T, r *root, h *home) { bfdLoss(t, r, h, true) },
 	}, {
 		name: "the direct traffic of the session link",
 		run: func(t *testing.T, r *root, h *home) {

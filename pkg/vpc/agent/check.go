@@ -53,10 +53,10 @@ type (
 	}
 	// checkLost tells the parent that the PSP path is lost.
 	checkLost struct{ c *check }
-	// checkEnded is the last message of a check, with its counters.
+	// checkEnded is the last message of a check, with its last counter.
 	checkEnded struct {
-		c                *check
-		counter, highest uint64
+		c       *check
+		counter uint64
 	}
 )
 
@@ -70,12 +70,11 @@ func newCheck(up *proc.Mailbox, role probeRole, mtu func() int, seen netip.AddrP
 }
 
 // newPairCheck returns the check of the direct path of a pair: one packet each tx, lost after 3 tx.
-// counter and highest come from the last check of the pair.
-func newPairCheck(up *proc.Mailbox, role probeRole, mtu func() int, tx time.Duration, counter, highest uint64) *check {
+// A pair has one check; a loss ends the pair, and a new pair has new probe keys.
+func newPairCheck(up *proc.Mailbox, role probeRole, mtu func() int, tx time.Duration) *check {
 	return &check{
 		mb: proc.NewMailbox(0), pkts: proc.NewMailbox(checkPkts), up: up,
 		role: role, bfd: p2p.NewCheck(p2p.RolePeer, tx), mtu: mtu, tx: tx, pair: true,
-		counter: counter, highest: highest,
 	}
 }
 
@@ -99,7 +98,7 @@ func (c *check) run(probes *probeRegistry) {
 		c.bfd.Close()
 		c.mb.Close()
 		c.pkts.Close()
-		c.up.Send(checkEnded{c, c.counter, c.highest})
+		c.up.Send(checkEnded{c, c.counter})
 	}()
 	tx := time.NewTicker(c.tx)
 	defer tx.Stop()

@@ -46,9 +46,11 @@ type discTimes struct {
 	first time.Duration
 	// run is the length of a probe run and the time that a TxID stays in the table.
 	run time.Duration
-	// again is the time between two runs while the pair has a use and no direct path.
+	// again is the longest wait between two runs while the pair has no direct path. A scheduled
+	// retry starts only if the pair had a use in this time.
 	again time.Duration
-	// backoff is the first wait before a run after a direct path was lost.
+	// backoff is the wait before a run after the first failed run. Each next wait is two times
+	// longer, up to again.
 	backoff time.Duration
 	// challenge is the least time between two challenges of one source.
 	challenge time.Duration
@@ -127,8 +129,8 @@ type (
 	}
 	// discUse tells discovery that the pair had a use.
 	discUse struct{}
-	// discDirect tells discovery whether the pair has a direct path. A change to false is a loss.
-	discDirect struct{ on bool }
+	// discDirect tells discovery that the pair has a direct path. A loss ends the pair.
+	discDirect struct{}
 	// discTest starts the PSP test of addr: an inner probe through the direct peer.
 	discTest struct {
 		peer *psp.Peer
@@ -286,7 +288,7 @@ type discovery struct {
 	direct   bool
 	probing  bool // The last value that the pair got in discProbing.
 	lastUse  time.Time
-	wait     time.Duration // The next backoff after a loss, or 0.
+	wait     time.Duration // The next wait before a run, or 0 for the backoff.
 	againAt  time.Time     // The next run while the pair has no direct path.
 	againDue bool          // A run waits for the next use.
 }
@@ -367,7 +369,7 @@ func (d *discovery) handle(m any, now time.Time) {
 			d.startMain(now)
 		}
 	case discDirect:
-		d.setDirect(m.on, now)
+		d.direct, d.againAt, d.againDue = true, time.Time{}, false
 	case discTest:
 		d.startTest(m, now)
 	}
@@ -439,7 +441,7 @@ func (d *discovery) prune(now time.Time) {
 }
 
 // newRound takes a Candidates round of the peer. An older round is ignored. A pair with a direct
-// path keeps the addresses for a later run.
+// path takes the new candidates and starts no run.
 func (d *discovery) newRound(m discRound, now time.Time) {
 	if m.round <= d.round {
 		return
@@ -514,30 +516,15 @@ func (d *discovery) endRun(r *discRun, now time.Time) {
 	}
 }
 
-// scheduleAgain sets the time of the next run of a pair with no direct path: the backoff after a
-// loss, else the again time.
+// scheduleAgain sets the time of the next run of a pair with no direct path after a failed run:
+// the backoff, then two times longer after each run, up to the again time.
 func (d *discovery) scheduleAgain(now time.Time) {
 	if d.direct || d.main != nil {
 		return
 	}
-	wait := d.t.again
-	if d.wait > 0 {
-		wait = d.wait
-		d.wait = min(2*d.wait, d.t.again)
-	}
+	wait := cmp.Or(d.wait, d.t.backoff)
+	d.wait = min(2*wait, d.t.again)
 	d.againAt = now.Add(wait)
-}
-
-func (d *discovery) setDirect(on bool, now time.Time) {
-	lost := d.direct && !on
-	d.direct = on
-	switch {
-	case on:
-		d.wait, d.againAt, d.againDue = 0, time.Time{}, false
-	case lost:
-		d.wait = d.t.backoff
-		d.scheduleAgain(now)
-	}
 }
 
 // startTest starts the PSP test of an address, unless one runs for it.

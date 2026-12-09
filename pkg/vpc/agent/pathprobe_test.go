@@ -258,7 +258,11 @@ func opened(sent []ppSent, key *[32]byte) []p2p.Probe {
 // TestPathProbeRound checks a round on real sockets: the candidate that answers passes with
 // full-size probes, and the peer learns the source as a peer-reflexive address and checks it.
 func TestPathProbeRound(t *testing.T) {
-	a, b := newPPPair(t, ppTimes)
+	// The run after round 1 comes after the use time and does not start, so only round 2 starts
+	// the second challenge.
+	times := ppTimes
+	times.backoff = 2 * time.Second
+	a, b := newPPPair(t, times)
 	dead := netip.MustParseAddrPort("127.0.0.1:9") // Nothing answers there.
 	overlay := netip.MustParseAddrPort("[fd61:706f:7879::1]:4000")
 	a.d.mb.Send(discRound{round: 1, addrs: []netip.AddrPort{dead, b.addr, overlay}})
@@ -347,7 +351,10 @@ func TestPathProbeDropped(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			a, b := newPPPair(t, ppTimes)
+			// The run after the first one comes after the use time and does not start.
+			times := ppTimes
+			times.backoff = 2 * time.Second
+			a, b := newPPPair(t, times)
 			tc.drop(a, b)
 			a.d.mb.Send(discRound{round: 1, addrs: []netip.AddrPort{b.addr}})
 			ended := waitFind[discRunEnded](t, a, 2*time.Second, nil)
@@ -568,36 +575,50 @@ func TestPathProbeRounds(t *testing.T) {
 	t.Run("direct path", func(t *testing.T) {
 		t.Parallel()
 		a, b := newPPPair(t, ppTimes)
-		a.d.mb.Send(discDirect{on: true})
+		a.d.mb.Send(discDirect{})
 		a.d.mb.Send(discRound{round: 1, addrs: []netip.AddrPort{b.addr}})
 		time.Sleep(ppTimes.again + 200*time.Millisecond)
 		assert.Empty(t, a.conn.sentTo(b.addr))
 	})
-	t.Run("again with a use, and after a loss", func(t *testing.T) {
+	t.Run("again with a use", func(t *testing.T) {
 		t.Parallel()
-		a, b := newPPPair(t, ppTimes)
-		a.conn.drop.Store(true)
-		a.d.mb.Send(discRound{round: 1, addrs: []netip.AddrPort{b.addr}})
-		waitFind[discRunEnded](t, a, 2*time.Second, nil)
-		// A use: one more run after the again time, then none with no use in the again time.
-		a.d.mb.Send(discUse{})
-		require.Eventually(t, func() bool { return len(find[discRunEnded](a, nil)) == 2 }, 3*time.Second, 10*time.Millisecond)
-		time.Sleep(ppTimes.again + ppTimes.run)
-		assert.Len(t, find[discRunEnded](a, nil), 2, "no run with no use in the again time")
-		a.d.mb.Send(discUse{})
-		require.Eventually(t, func() bool { return len(find[discRunEnded](a, nil)) == 3 }, 2*time.Second, 10*time.Millisecond)
-
-		// After a loss, with a use all the time: runs after 100 ms, then 200 ms, much sooner than
-		// after the again time.
-		a.d.mb.Send(discDirect{on: true})
-		a.d.mb.Send(discDirect{on: false})
-		start := time.Now()
-		for len(find[discRunEnded](a, nil)) < 5 && time.Since(start) < 3*time.Second {
-			a.d.mb.Send(discUse{})
-			time.Sleep(20 * time.Millisecond)
+		// The test gives the times to discovery, so the schedule does not depend on the goroutines.
+		conn, _ := newPPConn(t)
+		conn.drop.Store(true)
+		var k p2p.ProbeKeys
+		_, _ = rand.Read(k.SID[:])
+		io := discIO{sock: conn, mtu: func() int { return ppMTU }, from: func(netip.AddrPort) {}}
+		d := newDiscovery(proc.NewMailbox(0), newProbeRole(k, true), io, ppTimes)
+		now := time.Now()
+		d.handle(discUse{}, now)
+		d.handle(discRound{round: 1, addrs: []netip.AddrPort{netip.MustParseAddrPort("127.0.0.1:9")}}, now)
+		// fail ends the run that runs, and starts the next one at its time after a use.
+		fail := func(want time.Duration, msg string) {
+			t.Helper()
+			require.NotNil(t, d.main, msg)
+			now = now.Add(ppTimes.run)
+			d.tick(now)
+			require.Nil(t, d.main, msg)
+			assert.Equal(t, want, d.againAt.Sub(now), msg)
+			d.handle(discUse{}, now)
+			now = d.againAt
+			d.tick(now)
 		}
-		assert.Len(t, find[discRunEnded](a, nil), 5)
-		assert.Less(t, time.Since(start), 2*ppTimes.run+ppTimes.again)
+		fail(ppTimes.backoff, "the first run after the backoff")
+		fail(2*ppTimes.backoff, "two times longer")
+		fail(4*ppTimes.backoff, "two times longer")
+		fail(ppTimes.again, "at most the again time")
+		fail(ppTimes.again, "the again time")
+		// No use in the again time: the run waits for the next use.
+		require.NotNil(t, d.main)
+		now = now.Add(ppTimes.run)
+		d.tick(now)
+		now = d.againAt
+		d.tick(now)
+		assert.Nil(t, d.main, "no run with no use in the again time")
+		assert.True(t, d.againDue)
+		d.handle(discUse{}, now)
+		assert.NotNil(t, d.main, "the use starts the run that waits")
 	})
 }
 
@@ -636,11 +657,11 @@ func TestPathProbePSPTest(t *testing.T) {
 }
 
 // TestPairCheck checks the BFD check of a direct path in pair mode on real sockets, with a period
-// of 100 ms: lost 300 ms after the last packet; the next check continues the counters.
+// of 100 ms: lost 300 ms after the last packet.
 func TestPairCheck(t *testing.T) {
 	const tx = 100 * time.Millisecond
-	start := func(e *ppEnd, counter, highest uint64) *check {
-		c := newPairCheck(e.up, e.role, func() int { return ppMTU }, tx, counter, highest)
+	start := func(e *ppEnd) *check {
+		c := newPairCheck(e.up, e.role, func() int { return ppMTU }, tx)
 		e.chk.Store(c)
 		go c.run(nil)
 		return c
@@ -659,11 +680,6 @@ func TestPairCheck(t *testing.T) {
 	lost := func(t *testing.T, e *ppEnd, c *check) {
 		t.Helper()
 		waitFind(t, e, 3*tx+time.Second, func(m checkLost) bool { return m.c == c })
-	}
-	ended := func(t *testing.T, e *ppEnd, c *check) checkEnded {
-		t.Helper()
-		c.mb.Send(endMsg{})
-		return waitFind(t, e, time.Second, func(m checkEnded) bool { return m.c == c })
 	}
 	cases := []struct {
 		name string
@@ -688,7 +704,7 @@ func TestPairCheck(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			a, b := newPPPair(t, ppTimes)
-			ca, cb := start(a, 0, 0), start(b, 0, 0)
+			ca, cb := start(a), start(b)
 			up(t, ca, cb)
 			time.Sleep(5 * tx)
 			assert.Empty(t, find[checkLost](a, nil))
@@ -702,18 +718,6 @@ func TestPairCheck(t *testing.T) {
 			lost(t, a, ca)
 			lost(t, b, cb)
 			assert.Less(t, time.Since(dropAt), 3*tx+time.Second)
-			ea, eb := ended(t, a, ca), ended(t, b, cb)
-			assert.Positive(t, ea.counter)
-			assert.Positive(t, ea.highest)
-
-			// The path returns: checks that continue the counters go up and are lost again.
-			a.conn.drop.Store(false)
-			b.conn.drop.Store(false)
-			ca, cb = start(a, ea.counter, ea.highest), start(b, eb.counter, eb.highest)
-			up(t, ca, cb)
-			tc.drop(a, b)
-			lost(t, a, ca)
-			lost(t, b, cb)
 		})
 	}
 	t.Run("one way before both are up", func(t *testing.T) {
@@ -721,27 +725,45 @@ func TestPairCheck(t *testing.T) {
 		a, b := newPPPair(t, ppTimes)
 		a.conn.drop.Store(true)
 		startAt := time.Now()
-		ca, cb := start(a, 0, 0), start(b, 0, 0)
+		ca, cb := start(a), start(b)
 		// b hears nothing; a hears b until b is lost, then a is lost one detect time later.
 		lost(t, b, cb)
 		lost(t, a, ca)
 		assert.Less(t, time.Since(startAt), 2*3*tx+time.Second)
 		assert.False(t, ca.bfd.Up())
 	})
-	t.Run("a new check from counter 0 is not heard", func(t *testing.T) {
-		t.Parallel()
-		a, b := newPPPair(t, ppTimes)
-		ca, cb := start(a, 0, 0), start(b, 0, 0)
-		up(t, ca, cb)
-		time.Sleep(15 * tx)
-		ended(t, a, ca)
-		eb := ended(t, b, cb)
-		require.Greater(t, eb.highest, uint64(10))
-		// b keeps its highest counter, so the packets of a check of a that starts again from 0 drop.
-		_, cb = start(a, 0, 0), start(b, eb.counter, eb.highest)
-		lost(t, b, cb)
-		assert.False(t, cb.bfd.Up())
-	})
+}
+
+// TestPairCheckTag checks that the check of a new pair takes only a BFD packet with the tag of its
+// own probe keys: a packet of the old pair, with the same SID, does not count.
+func TestPairCheckTag(t *testing.T) {
+	newKeys := func(sid [8]byte) p2p.ProbeKeys {
+		k := p2p.ProbeKeys{SID: sid}
+		_, _ = rand.Read(k.Dialer[:])
+		_, _ = rand.Read(k.Listener[:])
+		return k
+	}
+	var sid [8]byte
+	_, _ = rand.Read(sid[:])
+	cur := newKeys(sid)
+	cases := []struct {
+		name string
+		keys p2p.ProbeKeys // The keys of the sender.
+		want uint64        // The highest counter that the check accepts.
+	}{
+		{name: "old pair", keys: newKeys(sid)},
+		{name: "new pair", keys: cur, want: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newPairCheck(proc.NewMailbox(0), newProbeRole(cur, false), func() int { return ppMTU }, time.Second)
+			defer c.bfd.Close()
+			from := newPairCheck(proc.NewMailbox(0), newProbeRole(tc.keys, true), func() int { return ppMTU }, time.Second)
+			defer from.bfd.Close()
+			c.reply(from.bfd.Append(nil, p2p.Probe{SID: sid, Counter: 1}, &from.role.tx))
+			assert.Equal(t, tc.want, c.highest)
+		})
+	}
 }
 
 // TestPairCheckLateDown checks that a replayed BFD packet does not change the state: the first
@@ -749,8 +771,8 @@ func TestPairCheck(t *testing.T) {
 func TestPairCheckLateDown(t *testing.T) {
 	const tx = 100 * time.Millisecond
 	a, b := newPPPair(t, ppTimes)
-	ca := newPairCheck(a.up, a.role, func() int { return ppMTU }, tx, 0, 0)
-	cb := newPairCheck(b.up, b.role, func() int { return ppMTU }, tx, 0, 0)
+	ca := newPairCheck(a.up, a.role, func() int { return ppMTU }, tx)
+	cb := newPairCheck(b.up, b.role, func() int { return ppMTU }, tx)
 	a.chk.Store(ca)
 	b.chk.Store(cb)
 	go ca.run(nil)

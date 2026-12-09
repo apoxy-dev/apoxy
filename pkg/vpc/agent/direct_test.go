@@ -40,10 +40,9 @@ func directPair(t *testing.T, ta *testAgent, msg string) DirectStatus {
 	return d[0]
 }
 
-// notDirect reports whether ta has one pair, and it has no direct path.
+// notDirect reports whether ta has no pair with a direct path.
 func notDirect(ta *testAgent) bool {
-	d := ta.a.Status().Direct
-	return len(d) == 1 && d[0].State != DirectDirect
+	return !slices.ContainsFunc(ta.a.Status().Direct, func(d DirectStatus) bool { return d.State == DirectDirect })
 }
 
 // socket returns the address of the agent socket of ta.
@@ -87,64 +86,117 @@ func onRelay(t *testing.T, ta *testAgent, src, dst netip.Addr, relays []*testRel
 	assert.Greater(t, sum(), before, "%s: the relays took the data", msg)
 }
 
-// TestDirectLost blocks the direct path of a and b: the routes go out within 7 s and the pair stays.
-// The path comes back with a check that continues the BFD counters, and a second loss is the same.
+// TestDirectLost loses the direct path of a and b two times: the pair ends, a ping starts a new
+// pair whose probe run fails, and after each return both sides have a direct pair within 15 s.
 func TestDirectLost(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		// hidden makes the second loss a black hole that BFD does not see: it drops the packets that
+		// are not probes, so the routes stay until the channel ends at its idle timeout.
+		hidden bool
+	}{
+		{name: "loss, return, loss"},
+		{name: "loss, return, loss that BFD does not see", hidden: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			r := w.relay(t, "relay-1")
+			relays := []*testRelay{r}
+			b := w.agent(t, "b", r, agentOptions{direct: true})
+			// The block is between the agent sockets of a and b only.
+			block := &blockConn{relay: b.socket().String()}
+			a := w.agent(t, "a", r, agentOptions{direct: true, block: block})
+			ea, eb := a.attached(t), b.attached(t)
+			echo(t, b.stack, eb.addr, 9000)
+			ping(t, a.stack, ea.addr, eb.addr, 9000, "a to b")
+			directPair(t, a, "a")
+			directPair(t, b, "b")
+
+			noPair := func(ta *testAgent) bool { return len(ta.a.Status().Direct) == 0 }
+			failed := func(ta *testAgent, reason string) bool {
+				d := ta.a.Status().Direct
+				return len(d) == 1 && d[0].Reason == reason
+			}
+			lose := func(msg string, hidden bool) {
+				start, wait, reason := time.Now(), lostWait, ReasonProbeFailed
+				if hidden {
+					block.data.Store(true)
+					// BFD does not see the loss: no side loses its direct pair before the idle timeout, less the
+					// keepalive period in which the last packet of the channel came.
+					require.Never(t, func() bool { return notDirect(a) || notDirect(b) },
+						peerQUIC.MaxIdleTimeout-peerQUIC.KeepAlivePeriod, 50*time.Millisecond, "%s: the routes stay direct", msg)
+					// The first keepalive of the loss goes at most one keepalive period after the start.
+					wait += peerQUIC.KeepAlivePeriod + peerQUIC.MaxIdleTimeout
+					reason = ReasonPSPTestFailed
+				} else {
+					block.out.Store(true)
+					block.in.Store(true)
+				}
+				require.Eventually(t, func() bool { return noPair(a) && noPair(b) }, time.Until(start.Add(wait)), 20*time.Millisecond,
+					"%s: the pair ends on both sides", msg)
+				t.Logf("%s: the pair ended after %v", msg, time.Since(start).Round(time.Millisecond))
+				onRelay(t, a, ea.addr, eb.addr, relays, msg)
+				require.Eventually(t, func() bool { return failed(a, reason) && failed(b, reason) }, pairWait, 20*time.Millisecond,
+					"%s: the probe run of the new pair fails on both sides", msg)
+			}
+			back := func(msg string) {
+				block.out.Store(false)
+				block.in.Store(false)
+				block.data.Store(false)
+				require.Eventually(t, func() bool { return !notDirect(a) && !notDirect(b) }, pairWait, 20*time.Millisecond,
+					"%s: both sides have a direct pair", msg)
+				time.Sleep(time.Second)
+				flat(t, a, ea.addr, eb.addr, relays, time.Second)
+			}
+			lose("first loss", false)
+			back("after the first return")
+			lose("second loss", tc.hidden)
+			back("after the second return")
+			require.Never(t, func() bool { return notDirect(a) || notDirect(b) }, lostWait, 50*time.Millisecond,
+				"the direct path stays after the return")
+		})
+	}
+}
+
+// TestDirectOneSide drops the probe requests of b to a, so b is in backoff while a goes direct. a
+// hears no BFD and ends the pair on both sides; the next pair goes direct on both sides.
+func TestDirectOneSide(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
 	r := w.relay(t, "relay-1")
 	relays := []*testRelay{r}
 	b := w.agent(t, "b", r, agentOptions{direct: true})
-	// The block is between the agent sockets of a and b only.
 	block := &blockConn{relay: b.socket().String()}
+	block.requests.Store(true)
 	a := w.agent(t, "a", r, agentOptions{direct: true, block: block})
 	ea, eb := a.attached(t), b.attached(t)
 	echo(t, b.stack, eb.addr, 9000)
 	ping(t, a.stack, ea.addr, eb.addr, 9000, "a to b")
-	first := directPair(t, a, "a")
-	directPair(t, b, "b")
-	// Keep the BFD packets of the first check from 8 s after the install: their state is Up, and a
-	// check that starts its counters from zero again would take them.
-	time.Sleep(8 * time.Second)
-	block.keep.Store(true)
-	time.Sleep(12 * time.Second)
-	block.keep.Store(false)
 
-	lose := func(msg string, replay bool) {
-		block.out.Store(true)
-		block.in.Store(true)
-		if replay {
-			stop := make(chan struct{})
-			defer close(stop)
-			go block.replay(stop, time.Second)
-		}
-		start := time.Now()
-		require.Eventually(t, func() bool { return notDirect(a) && notDirect(b) }, lostWait, 20*time.Millisecond,
-			"%s: the routes go out on both sides", msg)
-		t.Logf("%s: the routes went out after %v", msg, time.Since(start).Round(time.Millisecond))
-		d := a.a.Status().Direct
-		require.Len(t, d, 1)
-		assert.Equal(t, first.Instance, d[0].Instance, "%s: the pair stays", msg)
-		assert.Equal(t, first.Key, d[0].Key, "%s: the pair stays", msg)
-		assert.Empty(t, d[0].Address, "%s: no direct address", msg)
-		onRelay(t, a, ea.addr, eb.addr, relays, msg)
+	require.Eventually(t, func() bool { return !notDirect(a) }, pairWait, 20*time.Millisecond, "a goes direct")
+	// From here the direct path drops all but probes, so only a close on the relay route ends b.
+	block.data.Store(true)
+	start := time.Now()
+	backoff := func(ta *testAgent) bool {
+		d := ta.a.Status().Direct
+		return len(d) == 1 && d[0].State == DirectRelay && d[0].Reason == ReasonProbeFailed
 	}
-	back := func(msg string) {
-		block.out.Store(false)
-		block.in.Store(false)
-		directPair(t, a, "a "+msg)
-		directPair(t, b, "b "+msg)
-	}
-	lose("first loss", false)
-	back("after the first return")
+	require.Eventually(t, func() bool { return backoff(b) }, time.Until(start.Add(lostWait)), 20*time.Millisecond,
+		"b is in backoff")
+	noPair := func(ta *testAgent) bool { return len(ta.a.Status().Direct) == 0 }
+	require.Eventually(t, func() bool { return noPair(a) && noPair(b) }, time.Until(start.Add(lostWait)), 20*time.Millisecond,
+		"a ends the pair on both sides")
+
+	block.requests.Store(false)
+	block.data.Store(false)
+	onRelay(t, a, ea.addr, eb.addr, relays, "the next pair")
+	require.Eventually(t, func() bool { return !notDirect(a) && !notDirect(b) }, pairWait, 20*time.Millisecond,
+		"the next pair goes direct on both sides")
 	time.Sleep(time.Second)
 	flat(t, a, ea.addr, eb.addr, relays, time.Second)
-	// b gets the packets of the first check again, and drops them: the new check continues the
-	// counters, so the routes go out as with no packet.
-	lose("second loss", true)
-	back("after the second return")
-	require.Never(t, func() bool { return notDirect(a) || notDirect(b) }, lostWait, 50*time.Millisecond,
-		"the direct path stays after the return")
 }
 
 // TestPairEndRoutes ends a direct pair: the data goes on the relay route at once, and the next head
