@@ -3,6 +3,7 @@ package metrics
 import (
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,7 +20,6 @@ const (
 	labelAgent          = "agent" // Deprecated alias for conn_id; retained for dashboard compatibility.
 	labelConnID         = "conn_id"
 	labelAgentProcessID = "agent_process_id"
-	labelProjectID      = "project_id"
 
 	// reexportFamilyPrefix and agentRuntimeFamilies limit which families are
 	// re-exported, because each connection adds its own copy of each series.
@@ -46,7 +46,6 @@ var targetLabelNames = []string{
 	labelAgent,
 	labelConnID,
 	labelAgentProcessID,
-	labelProjectID,
 }
 
 // agentRuntimeFamilies are the process and Go runtime gauges of the agent to re-export.
@@ -73,25 +72,30 @@ func reexportedName(name string) string {
 	return name
 }
 
-func targetLabelValues(t StoreTarget) []string {
-	return []string{
+func (c *ReexportCollector) targetLabelValues(t StoreTarget) []string {
+	values := []string{
 		t.TunnelNode,
 		t.AgentName, // legacy "agent" value; today always equal to ConnID on the server side
 		t.ConnID,
 		t.AgentProcessID,
-		t.ProjectID,
 	}
+	for _, value := range c.extraLabelValues {
+		values = append(values, value(t))
+	}
+	return values
 }
 
 // ReexportCollector implements prometheus.Collector by iterating over pushed
 // agent metrics and re-emitting them with tunnel_node, agent, conn_id,
-// agent_process_id, and project_id labels injected. It should be registered
+// agent_process_id, and WithTargetLabel labels injected. It should be registered
 // with the tunnelproxy's Prometheus registry so agent metrics appear on the
 // tunnelproxy's /metrics endpoint.
 type ReexportCollector struct {
-	store          *MetricsStore
-	prefix         string
-	connUptimeDesc *prometheus.Desc
+	store            *MetricsStore
+	prefix           string
+	labelNames       []string
+	extraLabelValues []func(StoreTarget) string
+	connUptimeDesc   *prometheus.Desc
 }
 
 // ReexportOption configures a ReexportCollector.
@@ -103,11 +107,20 @@ func WithReexportPrefix(prefix string) ReexportOption {
 	return func(c *ReexportCollector) { c.prefix = prefix }
 }
 
+// WithTargetLabel adds the label name, with the value from value, to each series of the collector.
+func WithTargetLabel(name string, value func(StoreTarget) string) ReexportOption {
+	return func(c *ReexportCollector) {
+		c.labelNames = append(c.labelNames, name)
+		c.extraLabelValues = append(c.extraLabelValues, value)
+	}
+}
+
 // NewReexportCollector creates a new ReexportCollector backed by the given store.
 func NewReexportCollector(store *MetricsStore, opts ...ReexportOption) *ReexportCollector {
 	c := &ReexportCollector{
-		store:  store,
-		prefix: "apoxy_",
+		store:      store,
+		prefix:     "apoxy_",
+		labelNames: slices.Clone(targetLabelNames),
 	}
 	for _, o := range opts {
 		o(c)
@@ -115,7 +128,7 @@ func NewReexportCollector(store *MetricsStore, opts ...ReexportOption) *Reexport
 	c.connUptimeDesc = prometheus.NewDesc(
 		c.prefix+connUptimeMetric,
 		"Seconds since this tunnel connection was registered with the tunnelproxy.",
-		targetLabelNames,
+		c.labelNames,
 		nil,
 	)
 	return c
@@ -136,7 +149,7 @@ func (c *ReexportCollector) Collect(ch chan<- prometheus.Metric) {
 	results := c.store.Snapshot()
 	for i := range results {
 		result := &results[i]
-		values := targetLabelValues(result.Target)
+		values := c.targetLabelValues(result.Target)
 		// Guard tolerates tests that populate store.results directly, bypassing
 		// Register. In production Register always records RegisteredAt.
 		if !result.RegisteredAt.IsZero() {
@@ -185,13 +198,13 @@ func (c *ReexportCollector) toPrometheusMetric(
 	targetValues []string,
 ) (prometheus.Metric, error) {
 	existing := m.GetLabel()
-	labelNames := make([]string, 0, len(existing)+len(targetLabelNames))
-	labelValues := make([]string, 0, len(existing)+len(targetLabelNames))
+	labelNames := make([]string, 0, len(existing)+len(c.labelNames))
+	labelValues := make([]string, 0, len(existing)+len(c.labelNames))
 	for _, lp := range existing {
 		labelNames = append(labelNames, lp.GetName())
 		labelValues = append(labelValues, lp.GetValue())
 	}
-	labelNames = append(labelNames, targetLabelNames...)
+	labelNames = append(labelNames, c.labelNames...)
 	labelValues = append(labelValues, targetValues...)
 
 	desc := prometheus.NewDesc(name, "Re-exported agent metric.", labelNames, nil)

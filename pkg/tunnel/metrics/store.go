@@ -24,7 +24,8 @@ type StoreTarget struct {
 	// tunnel_agent_uptime_seconds across min-conns > 1 sessions. May be empty
 	// if the agent is old enough to not send it.
 	AgentProcessID string
-	ProjectID      string
+	// TunnelUID is the UID of the TunnelNode of the connection.
+	TunnelUID string
 }
 
 // StoreResult holds the parsed metric families from a single agent push.

@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -37,55 +38,75 @@ func fakeFamily(name string, mtype dto.MetricType, value float64, labels ...[2]s
 }
 
 func TestReexportCollector_InjectsLabels(t *testing.T) {
-	store := NewMetricsStore()
-
-	// Inject a fake result directly.
-	store.results["conn-1"] = &StoreResult{
-		Target: StoreTarget{
-			ConnID:         "conn-1",
-			TunnelNode:     "my-laptop",
-			AgentName:      "conn-1",
-			AgentProcessID: "proc-xyz",
-			ProjectID:      "proj-abc",
+	cases := []struct {
+		name      string
+		opts      []ReexportOption
+		wantExtra map[string]string
+	}{
+		{name: "fixed labels only"},
+		{
+			name: "a target label from an option",
+			opts: []ReexportOption{
+				WithTargetLabel("tunnel_uid", func(t StoreTarget) string { return t.TunnelUID }),
+			},
+			wantExtra: map[string]string{"tunnel_uid": "uid-abc"},
 		},
-		RegisteredAt: time.Now(),
-		Families: map[string]*dto.MetricFamily{
-			"tunnel_connections_active": fakeFamily("tunnel_connections_active", dto.MetricType_GAUGE, 1),
-			"tunnel_bytes_sent_total":   fakeFamily("tunnel_bytes_sent_total", dto.MetricType_COUNTER, 4096),
-		},
-		PushedAt: time.Now(),
 	}
 
-	collector := NewReexportCollector(store)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := NewMetricsStore()
 
-	// Collect into a channel.
-	ch := make(chan prometheus.Metric, 100)
-	collector.Collect(ch)
-	close(ch)
+			// Inject a fake result directly.
+			store.results["conn-1"] = &StoreResult{
+				Target: StoreTarget{
+					ConnID:         "conn-1",
+					TunnelNode:     "my-laptop",
+					AgentName:      "conn-1",
+					AgentProcessID: "proc-xyz",
+					TunnelUID:      "uid-abc",
+				},
+				RegisteredAt: time.Now(),
+				Families: map[string]*dto.MetricFamily{
+					"tunnel_connections_active": fakeFamily("tunnel_connections_active", dto.MetricType_GAUGE, 1),
+					"tunnel_bytes_sent_total":   fakeFamily("tunnel_bytes_sent_total", dto.MetricType_COUNTER, 4096),
+				},
+				PushedAt: time.Now(),
+			}
 
-	var collected []prometheus.Metric
-	for m := range ch {
-		collected = append(collected, m)
-	}
+			collector := NewReexportCollector(store, tc.opts...)
 
-	// 2 re-exported agent metrics + 1 first-party connection uptime metric.
-	require.Len(t, collected, 3, "expected 2 re-exported metrics + 1 conn uptime")
+			// Collect into a channel.
+			ch := make(chan prometheus.Metric, 100)
+			collector.Collect(ch)
+			close(ch)
 
-	// Verify labels are injected on each metric.
-	for _, m := range collected {
-		d := &dto.Metric{}
-		require.NoError(t, m.Write(d))
+			var collected []prometheus.Metric
+			for m := range ch {
+				collected = append(collected, m)
+			}
 
-		labelMap := make(map[string]string)
-		for _, lp := range d.GetLabel() {
-			labelMap[lp.GetName()] = lp.GetValue()
-		}
+			// 2 re-exported agent metrics + 1 first-party connection uptime metric.
+			require.Len(t, collected, 3, "expected 2 re-exported metrics + 1 conn uptime")
 
-		assert.Equal(t, "my-laptop", labelMap["tunnel_node"], "expected tunnel_node label")
-		assert.Equal(t, "conn-1", labelMap["agent"], "expected legacy agent label (=conn_id)")
-		assert.Equal(t, "conn-1", labelMap["conn_id"], "expected conn_id label")
-		assert.Equal(t, "proc-xyz", labelMap["agent_process_id"], "expected agent_process_id label")
-		assert.Equal(t, "proj-abc", labelMap["project_id"], "expected project_id label")
+			want := map[string]string{
+				"tunnel_node":      "my-laptop",
+				"agent":            "conn-1",
+				"conn_id":          "conn-1",
+				"agent_process_id": "proc-xyz",
+			}
+			maps.Copy(want, tc.wantExtra)
+			for _, m := range collected {
+				d := &dto.Metric{}
+				require.NoError(t, m.Write(d))
+
+				labelMap := make(map[string]string)
+				for _, lp := range d.GetLabel() {
+					labelMap[lp.GetName()] = lp.GetValue()
+				}
+				assert.Equal(t, want, labelMap, m.Desc().String())
+			}
+		})
 	}
 }
 
@@ -246,7 +267,7 @@ func TestMetricsStore_PushAndResults(t *testing.T) {
 		ConnID:     "conn-1",
 		TunnelNode: "node-1",
 		AgentName:  "agent-1",
-		ProjectID:  "proj-1",
+		TunnelUID:  "uid-1",
 	})
 
 	// Push metrics.
@@ -279,7 +300,7 @@ func TestReexportCollector_ConnUptime(t *testing.T) {
 			TunnelNode:     "node-1",
 			AgentName:      "conn-1",
 			AgentProcessID: "proc-xyz",
-			ProjectID:      "proj-1",
+			TunnelUID:      "uid-1",
 		},
 		RegisteredAt: start,
 		// No Push yet — conn just registered.
@@ -313,7 +334,6 @@ func TestReexportCollector_ConnUptime(t *testing.T) {
 	assert.Equal(t, "conn-1", labels[labelAgent], "legacy label equals conn_id")
 	assert.Equal(t, "conn-1", labels[labelConnID])
 	assert.Equal(t, "proc-xyz", labels[labelAgentProcessID])
-	assert.Equal(t, "proj-1", labels[labelProjectID])
 	assert.InDelta(t, 42.0, found.GetGauge().GetValue(), 2.0,
 		"uptime should reflect seconds since RegisteredAt")
 }
@@ -332,7 +352,7 @@ func TestReexportCollector_DistinguishesProcesses(t *testing.T) {
 				TunnelNode:     "laptop-1",
 				AgentName:      cid,
 				AgentProcessID: "same-proc-uuid",
-				ProjectID:      "proj-1",
+				TunnelUID:      "uid-1",
 			},
 			RegisteredAt: time.Now(),
 			Families: map[string]*dto.MetricFamily{
@@ -457,7 +477,7 @@ func TestReexportCollector_FiltersFamilies(t *testing.T) {
 				TunnelNode:     "node-1",
 				AgentName:      "conn-1",
 				AgentProcessID: "proc-1",
-				ProjectID:      "project-1",
+				TunnelUID:      "uid-1",
 			})
 			store.Push("conn-1", map[string]*dto.MetricFamily{
 				tc.family: fakeFamily(tc.family, dto.MetricType_GAUGE, 7),
@@ -506,7 +526,6 @@ func TestReexportCollector_FiltersFamilies(t *testing.T) {
 				"agent":            "conn-1",
 				"conn_id":          "conn-1",
 				"agent_process_id": "proc-1",
-				"project_id":       "project-1",
 			}, labels)
 		})
 	}

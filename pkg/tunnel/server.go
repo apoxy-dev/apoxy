@@ -88,8 +88,7 @@ type tunnelServerOptions struct {
 	connTracker *conntrack.Tracker
 
 	// Metrics store for connected agents (push-based).
-	metricsStore    *metrics.MetricsStore
-	projectIDLookup func(tunnelUID string) string // Optional: resolves tunnel UID to project ID.
+	metricsStore *metrics.MetricsStore
 
 	// Stateless reset key inputs. A nil resetSecret sends no resets.
 	resetSecret []byte
@@ -227,14 +226,6 @@ func WithConnTracker(ct *conntrack.Tracker) TunnelServerOption {
 func WithMetricsStore(s *metrics.MetricsStore) TunnelServerOption {
 	return func(o *tunnelServerOptions) {
 		o.metricsStore = s
-	}
-}
-
-// WithProjectIDLookup sets a function that resolves a tunnel UID to its project ID.
-// Used by the metrics scraper to label scraped metrics with the owning project.
-func WithProjectIDLookup(fn func(tunnelUID string) string) TunnelServerOption {
-	return func(o *tunnelServerOptions) {
-		o.projectIDLookup = fn
 	}
 }
 
@@ -1213,16 +1204,12 @@ func (t *TunnelServer) setupConn(
 
 	// Register with metrics store so pushed metrics get the right labels.
 	if t.options.metricsStore != nil {
-		var projectID string
-		if t.options.projectIDLookup != nil {
-			projectID = t.options.projectIDLookup(string(conn.obj.UID))
-		}
 		t.options.metricsStore.Register(metrics.StoreTarget{
 			ConnID:         connID,
 			TunnelNode:     conn.obj.Name,
 			AgentName:      connID,
 			AgentProcessID: conn.agentProcessID,
-			ProjectID:      projectID,
+			TunnelUID:      string(conn.obj.UID),
 		})
 	}
 
