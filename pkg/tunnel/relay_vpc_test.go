@@ -132,6 +132,7 @@ func startVPCRelay(t *testing.T, o vpcRelayOpts) *vpcRelay {
 		}))
 	}
 	r.SetLameDuckPeriod(o.lameDuck)
+	require.False(t, r.Serving(), "a relay that did not start is not serving")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -292,6 +293,46 @@ func TestRelay_VPCDrain(t *testing.T) {
 	assert.True(t, ae.Remote)
 	assert.Equal(t, quic.ApplicationErrorCode(dp.RelayCloseCode_RELAY_CLOSE_CODE_DRAIN), ae.ErrorCode)
 	assert.Less(t, time.Since(start), time.Second)
+}
+
+// TestRelay_Serving checks the listener state in a drain and after a socket
+// failure. startVPCRelay checks it before Start.
+func TestRelay_Serving(t *testing.T) {
+	const lameDuck = 2 * time.Second
+	cases := []struct {
+		name string
+		// failSocket closes the QUIC socket; else the drain starts.
+		failSocket bool
+	}{
+		{name: "drain"},
+		{name: "socket fails", failSocket: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			o := vpcRelayOpts{lameDuck: lameDuck}
+			var sock *crashConn
+			if tc.failSocket {
+				pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+				require.NoError(t, err)
+				sock = &crashConn{PacketConn: pc}
+				o.quic = sock
+			}
+			v := startVPCRelay(t, o)
+			require.Eventually(t, v.r.Serving, 5*time.Second, 10*time.Millisecond)
+
+			stopped := time.Now()
+			if tc.failSocket {
+				sock.crash()
+				require.Eventually(t, func() bool { return !v.r.Serving() }, lameDuck/2, 10*time.Millisecond)
+				return
+			}
+			v.cancel()
+			require.Never(t, func() bool { return !v.r.Serving() }, lameDuck/2, 10*time.Millisecond,
+				"the listener accepts during the lame duck")
+			require.Eventually(t, func() bool { return !v.r.Serving() }, 5*time.Second, 10*time.Millisecond)
+			assert.GreaterOrEqual(t, time.Since(stopped), lameDuck)
+		})
+	}
 }
 
 // TestRelay_VPCMesh runs two relay hosts with a mesh on the QUIC sockets of

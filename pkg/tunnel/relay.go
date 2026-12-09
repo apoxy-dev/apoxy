@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -42,6 +43,9 @@ type Relay struct {
 
 	// mesh is the mesh config of the VPC relay, from SetMesh. Nil has no mesh.
 	mesh *vpcrelay.MeshConfig
+
+	// serving is true while the QUIC listener of Start accepts connections.
+	serving atomic.Bool
 }
 
 // NewRelay returns a relay with the name name that serves cert. Call SetVPC
@@ -148,6 +152,11 @@ func (r *Relay) SetMesh(cfg vpcrelay.MeshConfig) error {
 	return nil
 }
 
+// Serving reports whether the QUIC listener of Start accepts connections. It is
+// false before Start opens the listener and after the listener stops. A planned
+// drain keeps the listener open through the lame duck.
+func (r *Relay) Serving() bool { return r.serving.Load() }
+
 // relayQUICConfig is quicConfig with Not-ECT: tunnel data has no congestion
 // control. 512 streams cover the 128 Attach calls of a VPC agent.
 var relayQUICConfig = func() *quic.Config {
@@ -244,6 +253,7 @@ func (r *Relay) Start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	r.serving.Store(true)
 	// Start waits for the root, so that its connections end first.
 	conns.Go(func() { _ = r.vpc.R.Run(vpcCtx) })
 	addr := ln.Addr().String()
@@ -287,13 +297,15 @@ func (r *Relay) Start(ctx context.Context) error {
 		} else {
 			slog.Info("Stopping relay", slog.String("addr", addr))
 		}
+		r.serving.Store(false)
 		return ln.Close()
 	})
 
-	slog.Info("Starting relay", slog.String("addr", addr))
 	g.Go(func() error {
+		defer r.serving.Store(false)
 		return accept(ln, func(qc *quic.Conn) { r.serveVPCConn(qc, vpcCtx) }, &conns)
 	})
+	slog.Info("Starting relay", slog.String("addr", addr))
 
 	if err := g.Wait(); err != nil && !errors.Is(err, context.Canceled) {
 		return err
