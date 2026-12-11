@@ -19,6 +19,7 @@ import (
 
 	configv1alpha1 "github.com/apoxy-dev/apoxy/api/config/v1alpha1"
 	"github.com/apoxy-dev/apoxy/build"
+	"github.com/apoxy-dev/apoxy/pkg/socksproxy"
 	"github.com/apoxy-dev/apoxy/pkg/vpc/agent"
 	"github.com/apoxy-dev/apoxy/pkg/vpc/identity"
 	"github.com/apoxy-dev/apoxy/rest"
@@ -236,6 +237,42 @@ func TestAgentConfig(t *testing.T) {
 				require.Equal(t, tc.wantTunIfname, o.tunIfname)
 			}
 			require.Equal(t, tc.wantAdminAddr, o.adminAddr)
+		})
+	}
+}
+
+func TestSocksUDPConfig(t *testing.T) {
+	cases := []struct {
+		name    string
+		args    []string
+		want    socksproxy.UDPConfig
+		wantErr string
+	}{
+		{name: "defaults"},
+		{name: "UDP off", args: []string{"--socks-udp=false"}, want: socksproxy.UDPConfig{Disabled: true}},
+		{name: "bind address", args: []string{"--socks-udp-bind", "192.0.2.1"}, want: socksproxy.UDPConfig{BindAddr: netip.MustParseAddr("192.0.2.1")}},
+		{name: "mapped bind address", args: []string{"--socks-udp-bind", "::ffff:192.0.2.1"}, want: socksproxy.UDPConfig{BindAddr: netip.MustParseAddr("192.0.2.1")}},
+		{name: "bad bind address", args: []string{"--socks-udp-bind", "localhost"}, wantErr: "invalid --socks-udp-bind"},
+		{
+			name: "allowed sources",
+			args: []string{"--socks-udp-allow", "172.17.0.0/16", "--socks-udp-allow", "fd00::1/64"},
+			want: socksproxy.UDPConfig{AllowedSources: []netip.Prefix{netip.MustParsePrefix("172.17.0.0/16"), netip.MustParsePrefix("fd00::/64")}},
+		},
+		{name: "bad allowed source", args: []string{"--socks-udp-allow", "172.17.0.1"}, wantErr: "invalid --socks-udp-allow"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var o connectOptions
+			cmd := &cobra.Command{}
+			o.addFlags(cmd)
+			require.NoError(t, cmd.ParseFlags(tc.args))
+			got, err := o.socksUDPConfig()
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
 		})
 	}
 }

@@ -78,6 +78,16 @@ var (
 		[]string{"command", "result"}, // command: "connect", "bind", "udp"; result: "success", "failure"
 	)
 
+	// SocksUDPDatagramsDropped counts the datagrams of UDP ASSOCIATE that the
+	// relay does not send.
+	SocksUDPDatagramsDropped = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "socks_udp_datagrams_dropped_total",
+			Help: "Total number of SOCKS UDP datagrams that the relay dropped.",
+		},
+		[]string{"reason"}, // "source", "malformed", "fragment", "destinations", "queue"
+	)
+
 	// SOCKS proxy error metrics.
 	SocksErrors = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
@@ -100,4 +110,5 @@ func init() {
 	metrics.Registry.MustRegister(SocksAuthAttempts)
 	metrics.Registry.MustRegister(SocksCommands)
 	metrics.Registry.MustRegister(SocksErrors)
+	metrics.Registry.MustRegister(SocksUDPDatagramsDropped)
 }

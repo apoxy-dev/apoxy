@@ -30,6 +30,11 @@ type fakeNet struct {
 	writeStarted, release chan struct{}
 	// lookupWait is the time that each name lookup waits.
 	lookupWait time.Duration
+	// blockDial holds the dials to an address until its channel closes or the
+	// dial is canceled. It does not change after the proxy starts.
+	blockDial map[string]chan struct{}
+	// dialsCanceled counts the blocked dials that ended with their context.
+	dialsCanceled atomic.Int32
 
 	mu    sync.Mutex
 	dials []string
@@ -57,6 +62,14 @@ func (f *fakeNet) DialContext(ctx context.Context, network, addr string) (net.Co
 	f.mu.Lock()
 	f.dials = append(f.dials, network+" "+addr)
 	f.mu.Unlock()
+	if ch, ok := f.blockDial[addr]; ok {
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			f.dialsCanceled.Add(1)
+			return nil, ctx.Err()
+		}
+	}
 	var d net.Dialer
 	c, err := d.DialContext(ctx, network, f.echo)
 	if err != nil {
@@ -84,6 +97,12 @@ func (f *fakeNet) Listen(string, string) (net.Listener, error) {
 
 func (f *fakeNet) ListenPacket(string, string) (net.PacketConn, error) {
 	return nil, errors.New("not supported")
+}
+
+func (f *fakeNet) dialCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.dials)
 }
 
 func (f *fakeNet) takeDials() []string {
@@ -504,6 +523,20 @@ func openAssociate(t *testing.T, addr string) *net.UDPConn {
 // connection and a UDP socket that is connected to the relay address.
 func associate(t *testing.T, addr string) (net.Conn, *net.UDPConn) {
 	t.Helper()
+	ctl, rep := associateRequest(t, addr, statute.AddrSpec{IP: net.IPv4zero, AddrType: statute.ATYPIPv4})
+	require.Equal(t, statute.RepSuccess, rep.Response)
+
+	u, err := net.DialUDP("udp", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: rep.BndAddr.Port})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = u.Close() })
+	require.NoError(t, u.SetDeadline(time.Now().Add(2*time.Second)))
+	return ctl, u
+}
+
+// associateRequest sends a UDP ASSOCIATE with the client address src to the
+// proxy at addr. It returns the control connection and the reply.
+func associateRequest(t *testing.T, addr string, src statute.AddrSpec) (net.Conn, statute.Reply) {
+	t.Helper()
 	ctl, err := net.Dial("tcp", addr)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = ctl.Close() })
@@ -512,19 +545,12 @@ func associate(t *testing.T, addr string) (net.Conn, *net.UDPConn) {
 	require.NoError(t, err)
 	_, err = statute.ParseMethodReply(ctl)
 	require.NoError(t, err)
-	req := statute.Request{Version: statute.VersionSocks5, Command: statute.CommandAssociate,
-		DstAddr: statute.AddrSpec{IP: net.IPv4zero, AddrType: statute.ATYPIPv4}}
+	req := statute.Request{Version: statute.VersionSocks5, Command: statute.CommandAssociate, DstAddr: src}
 	_, err = ctl.Write(req.Bytes())
 	require.NoError(t, err)
 	rep, err := statute.ParseReply(ctl)
 	require.NoError(t, err)
-	require.Equal(t, statute.RepSuccess, rep.Response)
-
-	u, err := net.DialUDP("udp", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: rep.BndAddr.Port})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = u.Close() })
-	require.NoError(t, u.SetDeadline(time.Now().Add(2*time.Second)))
-	return ctl, u
+	return ctl, rep
 }
 
 // send sends one datagram to dst through the association of u.

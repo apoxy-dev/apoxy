@@ -28,6 +28,7 @@ type ProxyServer struct {
 	proxyCtxCancel context.CancelFunc
 	activeConns    int64 // atomic counter for active connections
 	cfg            *config
+	dialer         *dialer
 
 	// conns tracks in-flight downstream connections so Close can reap any that
 	// are still wedged at shutdown. Closing the downstream end unwinds
@@ -78,19 +79,17 @@ func NewServer(addr string, upstream network.Network, fallback network.Network, 
 		conns:          make(map[*downstreamConnWrapper]struct{}),
 	}
 
-	d := &dialer{upstream: upstream, fallback: fallback, cfg: cfg}
+	s.dialer = &dialer{upstream: upstream, fallback: fallback, cfg: cfg}
 	options := []socks5.Option{
-		socks5.WithDialAndRequest(d.DialContext),
-		// UDP ASSOCIATE dials with this function, so its packets use the same networks.
-		socks5.WithDial(func(ctx context.Context, network, address string) (net.Conn, error) {
-			return d.DialContext(ctx, network, address, nil)
-		}),
+		socks5.WithDialAndRequest(s.dialer.DialContext),
+		// The UDP relay of the library takes datagrams from each host and
+		// listens on all interfaces, so the proxy uses its own relay.
+		socks5.WithAssociateHandle(s.handleAssociate),
 		socks5.WithResolver(&resolver{net: upstream}),
 		socks5.WithBufferPool(bufferpool.NewPool(256 * 1024)),
 		socks5.WithLogger(&logger{}),
 		// No auth as we'll be binding exclusively to a local interface.
 		socks5.WithAuthMethods([]socks5.Authenticator{&authTracker{authenticator: socks5.NoAuthAuthenticator{}}}),
-		socks5.WithRule(&associateRule{RuleSet: socks5.NewPermitAll(), srv: s}),
 	}
 	s.server = socks5.NewServer(options...)
 	return s
@@ -98,39 +97,6 @@ func NewServer(addr string, upstream network.Network, fallback network.Network, 
 
 // controlConnKey is the context key of the control connection of a UDP ASSOCIATE.
 type controlConnKey struct{}
-
-// associateRule permits the same commands as the default rule set. For a UDP
-// ASSOCIATE it gives the control connection to the UDP dials in the context.
-type associateRule struct {
-	socks5.RuleSet
-	srv *ProxyServer
-}
-
-func (r *associateRule) Allow(ctx context.Context, req *socks5.Request) (context.Context, bool) {
-	ctx, ok := r.RuleSet.Allow(ctx, req)
-	if ok && req.Command == statute.CommandAssociate {
-		if c := r.srv.findConn(req.RemoteAddr); c != nil {
-			ctx = context.WithValue(ctx, controlConnKey{}, c)
-		}
-	}
-	return ctx, ok
-}
-
-// findConn returns the tracked connection with this remote address object, or
-// nil. The match is by identity, so a new connection with the same address does not match.
-func (s *ProxyServer) findConn(remote net.Addr) *downstreamConnWrapper {
-	if remote == nil {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for c := range s.conns {
-		if c.remote == remote {
-			return c
-		}
-	}
-	return nil
-}
 
 func (s *ProxyServer) Close() error {
 	s.proxyCtxCancel()
@@ -227,7 +193,6 @@ func (l *connTrackingListener) Accept() (net.Conn, error) {
 		activeConns: &s.activeConns,
 		startTime:   now,
 		remoteAddr:  remoteAddr,
-		remote:      conn.RemoteAddr(),
 		guard:       newDeadlineGuard(s.cfg, now),
 	}
 	wrapped.onClose = func() { s.untrackConn(wrapped) }
@@ -247,7 +212,6 @@ type downstreamConnWrapper struct {
 	activeConns  *int64
 	startTime    time.Time
 	remoteAddr   string
-	remote       net.Addr
 	bytesRead    int64
 	bytesWritten int64
 	destType     string // Set by dialer

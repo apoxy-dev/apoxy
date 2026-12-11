@@ -52,6 +52,10 @@ type connectOptions struct {
 	relays    int
 	adminAddr string
 	identity  string
+
+	socksUDP      bool
+	socksUDPBind  string
+	socksUDPAllow []string
 }
 
 // apiClient makes the API client of the CLI config. Tests replace it.
@@ -94,8 +98,12 @@ gets a new certificate, the host uses it with no restart.`,
 			if err != nil {
 				return err
 			}
+			udp, err := o.socksUDPConfig()
+			if err != nil {
+				return err
+			}
 			cmd.SilenceUsage = true
-			return runConnect(cmd.Context(), cmd.ErrOrStderr(), vpc, &o, cfg, driver)
+			return runConnect(cmd.Context(), cmd.ErrOrStderr(), vpc, &o, cfg, driver, udp)
 		},
 	}
 	o.addFlags(cmd)
@@ -110,6 +118,10 @@ func (o *connectOptions) addFlags(cmd *cobra.Command) {
 		"On a netstack host an IPv4 CIDR names the IPv4 addresses that the host dials for a packet to its VPC /96 with the IPv4 address in the last 32 bits.")
 	f.StringToStringVar(&o.labels, "label", nil, "Attachment label (key=value) for VPCService selection. Repeatable.")
 	f.StringVar(&o.socksAddr, "socks-addr", "localhost:1080", "SOCKS5 listen address of the netstack driver. Empty disables the proxy.")
+	f.BoolVar(&o.socksUDP, "socks-udp", true, "Serve SOCKS5 UDP ASSOCIATE. False refuses it with reply code 7 (command not supported).")
+	f.StringVar(&o.socksUDPBind, "socks-udp-bind", "", "IP address of the UDP socket of each SOCKS5 UDP ASSOCIATE. Empty uses the local address of the TCP connection of the client.")
+	f.StringArrayVar(&o.socksUDPAllow, "socks-udp-allow", nil, "CIDR of more sources that can send UDP datagrams to a SOCKS5 UDP ASSOCIATE. Repeatable. "+
+		"Without it, only the IP address of the TCP client can send. Use it for a client that sends UDP from another address, for example from a container or a VM.")
 	f.StringVar(&o.tunIfname, "tun-ifname", "apoxy0", "Name of the TUN device of the tun driver.")
 	f.IntVar(&o.relays, "relays", 2, "Relay connections to keep, 1 to 3, each on its own relay. Each connection has its own VPC address.")
 	f.IntVar(&o.mtu, "mtu", 0, fmt.Sprintf("Device MTU, %d to %d. 0 uses the VPC MTU when the path to the relay carries it, else %d.", psp.DefaultMTU, psp.MaxMTU, psp.DefaultMTU))
@@ -165,6 +177,26 @@ func (o *connectOptions) agentConfig(host string, canTun bool) (agent.Config, st
 	return cfg, driver, nil
 }
 
+// socksUDPConfig maps the SOCKS UDP flags to the UDP config of the proxy.
+func (o *connectOptions) socksUDPConfig() (socksproxy.UDPConfig, error) {
+	c := socksproxy.UDPConfig{Disabled: !o.socksUDP}
+	if o.socksUDPBind != "" {
+		a, err := netip.ParseAddr(o.socksUDPBind)
+		if err != nil {
+			return c, fmt.Errorf("invalid --socks-udp-bind: %w", err)
+		}
+		c.BindAddr = a.Unmap()
+	}
+	for _, s := range o.socksUDPAllow {
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			return c, fmt.Errorf("invalid --socks-udp-allow: %w", err)
+		}
+		c.AllowedSources = append(c.AllowedSources, p.Masked())
+	}
+	return c, nil
+}
+
 // directPaths reports whether the CLI config c lets the agent use direct paths. Omitted means on.
 func directPaths(c *configv1alpha1.Config) bool {
 	if c == nil || c.VPC == nil || c.VPC.DirectPaths == nil {
@@ -210,7 +242,7 @@ func (o *connectOptions) identityManager(vpc, name string) (*identity.Manager, e
 	}), nil
 }
 
-func runConnect(ctx context.Context, out io.Writer, vpc string, o *connectOptions, cfg agent.Config, driver string) error {
+func runConnect(ctx context.Context, out io.Writer, vpc string, o *connectOptions, cfg agent.Config, driver string, socksUDP socksproxy.UDPConfig) error {
 	ids, err := o.identityManager(vpc, cfg.Name)
 	if err != nil {
 		return err
@@ -254,7 +286,7 @@ func runConnect(ctx context.Context, out io.Writer, vpc string, o *connectOption
 
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	h := &hostDevice{ctx: ctx, fail: cancel, out: out, conn: uc, driver: driver, tunName: o.tunIfname, socksAddr: o.socksAddr, routes: cfg.Routes}
+	h := &hostDevice{ctx: ctx, fail: cancel, out: out, conn: uc, driver: driver, tunName: o.tunIfname, socksAddr: o.socksAddr, socksUDP: socksUDP, routes: cfg.Routes}
 	cfg.OnAttach = h.attach
 	cfg.OnRoutes = h.route
 	cfg.OnAttachment = h.attachment
@@ -370,6 +402,7 @@ type hostDevice struct {
 	driver    string
 	tunName   string
 	socksAddr string
+	socksUDP  socksproxy.UDPConfig
 	routes    []netip.Prefix // Advertised by this host.
 	agent     *agent.Agent
 
@@ -559,7 +592,7 @@ func (h *hostDevice) startNetstack(b *psp.Binding, addr netip.Addr, dns *network
 		if len(dns.Nameservers) == 0 {
 			dns = nil
 		}
-		proxy := socksproxy.NewServer(h.socksAddr, ns.Network(dns), network.Host())
+		proxy := socksproxy.NewServer(h.socksAddr, ns.Network(dns), network.Host(), socksproxy.WithUDP(h.socksUDP))
 		go func() {
 			if err := proxy.ListenAndServe(h.ctx); err != nil && h.ctx.Err() == nil {
 				h.fail(fmt.Errorf("SOCKS proxy failed: %w", err))

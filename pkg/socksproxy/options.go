@@ -1,6 +1,9 @@
 package socksproxy
 
-import "time"
+import (
+	"net/netip"
+	"time"
+)
 
 // Connection-lifecycle defaults.
 //
@@ -46,6 +49,7 @@ type config struct {
 	maxLifetime     time.Duration
 	keepAlive       bool
 	keepAlivePeriod time.Duration
+	udp             UDPConfig
 }
 
 func defaultConfig() *config {
@@ -80,4 +84,30 @@ func WithKeepAlive(enabled bool, period time.Duration) Option {
 		c.keepAlive = enabled
 		c.keepAlivePeriod = period
 	}
+}
+
+// defaultUDPMaxDestinations is the number of destinations of one UDP ASSOCIATE.
+// Each destination has a UDP socket and a 64 KiB receive buffer.
+const defaultUDPMaxDestinations = 128
+
+// UDPConfig configures SOCKS5 UDP ASSOCIATE. The zero value serves UDP with
+// the safe defaults.
+type UDPConfig struct {
+	// Disabled refuses UDP ASSOCIATE with reply code 7 (command not supported).
+	Disabled bool
+	// BindAddr is the IP address of the UDP socket of each association. The
+	// zero value uses the local address of the TCP connection of the client.
+	BindAddr netip.Addr
+	// AllowedSources are the source prefixes that can also send datagrams to an
+	// association. The IP address of the TCP client can always send.
+	AllowedSources []netip.Prefix
+	// MaxDestinations is the number of destinations of one association. The
+	// relay drops datagrams to a new destination when all are in use. A
+	// non-positive value uses the default, 128.
+	MaxDestinations int
+}
+
+// WithUDP configures SOCKS5 UDP ASSOCIATE.
+func WithUDP(c UDPConfig) Option {
+	return func(cfg *config) { cfg.udp = c }
 }
