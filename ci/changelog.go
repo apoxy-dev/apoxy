@@ -84,15 +84,7 @@ func (m *ApoxyCli) PublishApoxyCloudChangelog(
 	}
 	desc, body, ok := parseLLMChangelog(llmReply)
 	if !ok {
-		fmt.Println("warning: LLM output did not match expected format; falling back to raw GitHub release body")
-		desc = firstParagraph(rel.Body)
-		body = strings.TrimSpace(rel.Body)
-		if prevTag != "" && !strings.Contains(body, "Full Changelog") {
-			body += fmt.Sprintf(
-				"\n\n**Full Changelog**: [%s...%s](https://github.com/%s/compare/%s...%s)",
-				prevTag, tag, apoxyRepo, prevTag, tag,
-			)
-		}
+		return "", fmt.Errorf("changelog reply for %s has no ===DESC=== and ===BODY=== sections", tag)
 	}
 	if desc == "" {
 		desc = "Released " + rel.PublishedAt.UTC().Format("Jan 2, 2006") + "."
@@ -344,26 +336,6 @@ func parseLLMChangelog(reply string) (desc, body string, ok bool) {
 		return "", "", false
 	}
 	return desc, body, true
-}
-
-// firstParagraph picks the first non-heading, non-bullet, non-link line of a
-// markdown body. Used only as the fallback description when LLM parsing fails.
-func firstParagraph(body string) string {
-	for _, ln := range strings.Split(body, "\n") {
-		s := strings.TrimSpace(ln)
-		if s == "" {
-			continue
-		}
-		switch s[0] {
-		case '#', '*', '-', '{', '[':
-			continue
-		}
-		if strings.HasPrefix(s, "**Full") {
-			continue
-		}
-		return s
-	}
-	return ""
 }
 
 // --- Order computation -------------------------------------------------------

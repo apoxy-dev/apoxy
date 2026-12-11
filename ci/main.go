@@ -249,24 +249,17 @@ func (m *ApoxyCli) GenerateReleaseNotes(
 		WithDirectory("/src", src).
 		WithWorkdir("/src")
 
-	// Auto-detect previous tag (latest tag before newTag).
 	previousTag, err := gitCtr.
 		WithExec([]string{"git", "describe", "--tags", "--abbrev=0", newTag + "^"}).
 		Stdout(ctx)
 	if err != nil {
-		// No previous tag found, use all commits.
-		previousTag = ""
+		return "", fmt.Errorf("failed to find the tag before %s: %w", newTag, err)
 	}
 	previousTag = strings.TrimSpace(previousTag)
 
-	var logCmd []string
-	if previousTag != "" {
-		logCmd = []string{"git", "log", fmt.Sprintf("%s..HEAD", previousTag), "--oneline"}
-	} else {
-		logCmd = []string{"git", "log", "--oneline", "-50"} // Last 50 commits if no tag
-	}
-
-	commitLog, err := gitCtr.WithExec(logCmd).Stdout(ctx)
+	commitLog, err := gitCtr.
+		WithExec([]string{"git", "log", fmt.Sprintf("%s..HEAD", previousTag), "--oneline"}).
+		Stdout(ctx)
 	if err != nil {
 		return "", fmt.Errorf("failed to get git log: %w", err)
 	}
@@ -274,7 +267,7 @@ func (m *ApoxyCli) GenerateReleaseNotes(
 	prompt := fmt.Sprintf(`Generate release notes for version %s based on these git commits.
 
 Instructions:
-- Output ONLY the release notes content. Do not include any preamble, commentary, or conversational text.
+- Write the line `+releaseNotesSep+` on its own first. Write the release notes after it, and nothing before it.
 - Start with a 1-2 sentence summary of the most important changes in this release.
 - Then group changes by category: Features, Bug Fixes, Improvements, Infrastructure
 - Only include categories that have changes.
@@ -297,7 +290,23 @@ Commits:
 		return "", fmt.Errorf("failed to generate release notes: %w", err)
 	}
 
-	return result, nil
+	return parseReleaseNotes(result)
+}
+
+// releaseNotesSep starts the release notes in the model reply. The text
+// before it is dropped, because the model can put commentary there.
+const releaseNotesSep = "===NOTES==="
+
+func parseReleaseNotes(reply string) (string, error) {
+	i := strings.Index(reply, releaseNotesSep)
+	if i < 0 {
+		return "", fmt.Errorf("release notes reply has no %s line", releaseNotesSep)
+	}
+	notes := strings.TrimSpace(reply[i+len(releaseNotesSep):])
+	if notes == "" {
+		return "", fmt.Errorf("release notes reply is empty after %s", releaseNotesSep)
+	}
+	return notes, nil
 }
 
 // SignDarwinBinary signs and notarizes a macOS binary using rcodesign.
@@ -367,35 +376,25 @@ func (m *ApoxyCli) PublishGithubRelease(
 	appleP12Password *dagger.Secret,
 	// +optional
 	appleNotaryKey *dagger.Secret,
-) *dagger.Container {
+) (*dagger.Container, error) {
+	// Make the notes first. When this fails, the run fails and publishes no
+	// release.
+	releaseNotes, err := m.GenerateReleaseNotes(ctx, src, tag)
+	if err != nil {
+		return nil, err
+	}
+
 	cliCtrLinuxAmd64 := m.BuildCLI(ctx, src, "linux/amd64", tag, sha)
 	cliCtrLinuxArm64 := m.BuildCLI(ctx, src, "linux/arm64", tag, sha)
 	cliCtrMacosAmd64 := m.BuildCLI(ctx, src, "darwin/amd64", tag, sha)
 	cliCtrMacosArm64 := m.BuildCLI(ctx, src, "darwin/arm64", tag, sha)
 
-	// Generate release notes using LLM (auto-detects previous tag).
-	releaseNotes, err := m.GenerateReleaseNotes(ctx, src, tag)
-
-	// Build release command with fallback.
-	var releaseCmd []string
-	if err != nil || releaseNotes == "" {
-		// Fallback to GitHub's auto-generated notes.
-		fmt.Println("LLM release notes failed, using GitHub generated notes:", err)
-		releaseCmd = []string{
-			"gh", "release", "create",
-			tag,
-			"--generate-notes",
-			"--title", tag,
-			"--repo", "github.com/apoxy-dev/apoxy",
-		}
-	} else {
-		releaseCmd = []string{
-			"gh", "release", "create",
-			tag,
-			"--notes", releaseNotes,
-			"--title", tag,
-			"--repo", "github.com/apoxy-dev/apoxy",
-		}
+	releaseCmd := []string{
+		"gh", "release", "create",
+		tag,
+		"--notes", releaseNotes,
+		"--title", tag,
+		"--repo", "github.com/apoxy-dev/apoxy",
 	}
 
 	darwinAmd64Binary := cliCtrMacosAmd64.File("/apoxy")
@@ -452,7 +451,7 @@ func (m *ApoxyCli) PublishGithubRelease(
 			"/apoxy_linux_amd64.tar.gz",
 			"/apoxy_darwin_amd64.tar.gz",
 			"/checksums.txt",
-		))
+		)), nil
 }
 
 // homebrewFormulaTemplate is the template for the Homebrew formula.
