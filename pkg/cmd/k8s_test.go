@@ -21,8 +21,8 @@ func TestOnboardingPath(t *testing.T) {
 			name:        "image",
 			clusterName: "silent-hill",
 			mirror:      "gateway",
-			image:       "docker.io/apoxy/apoxy:v0.1.6-dev-849f400",
-			want:        "/v1/onboarding/k8s.yaml?cluster_name=silent-hill&image=docker.io%2Fapoxy%2Fapoxy%3Av0.1.6-dev-849f400&mirror=gateway",
+			image:       "us-west1-docker.pkg.dev/apoxy-dev/public/apoxy:v0.1.6-dev-849f400",
+			want:        "/v1/onboarding/k8s.yaml?cluster_name=silent-hill&image=us-west1-docker.pkg.dev%2Fapoxy-dev%2Fpublic%2Fapoxy%3Av0.1.6-dev-849f400&mirror=gateway",
 		},
 		{
 			name:        "version",
