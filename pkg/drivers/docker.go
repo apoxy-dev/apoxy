@@ -9,6 +9,10 @@ import (
 	dockerutils "github.com/apoxy-dev/apoxy/pkg/utils/docker"
 )
 
+// imageRegistry is the public Artifact Registry repo that the CLI pulls Apoxy images from.
+// Keep in sync with PublicGARRepo in ci.
+const imageRegistry = "us-west1-docker.pkg.dev/apoxy-dev/public"
+
 // dockerDriverBase is a wrapper for the Docker driver containing
 // common functionality.
 type dockerDriverBase struct {
@@ -50,7 +54,7 @@ func (db *dockerDriverBase) ImageRef(repo string) string {
 	if build.IsDev() {
 		imgTag = "latest"
 	}
-	return fmt.Sprintf("docker.io/apoxy/%s:%s", repo, imgTag)
+	return fmt.Sprintf("%s/%s:%s", imageRegistry, repo, imgTag)
 }
 
 func (db *dockerDriverBase) PullPolicy() string {

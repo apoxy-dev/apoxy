@@ -38,6 +38,13 @@ const caBundleFloor = "ca-certificates-bundle>=20260909-r3"
 
 const caBundlePath = "/etc/ssl/certs/ca-certificates.crt"
 
+// GARRegistry is the Google Artifact Registry host.
+const GARRegistry = "us-west1-docker.pkg.dev"
+
+// PublicGARRepo is the public Artifact Registry repo for published images and charts.
+// Keep in sync with imageRegistry in pkg/drivers.
+const PublicGARRepo = GARRegistry + "/apoxy-dev/public"
+
 type ApoxyCli struct{}
 
 func canonArchFromGoArch(goarch string) string {
@@ -129,15 +136,11 @@ func (m *ApoxyCli) DarwinBuilderContainer(ctx context.Context, src *dagger.Direc
 func (m *ApoxyCli) PublishBuilderContainer(
 	ctx context.Context,
 	src *dagger.Directory,
-	registryPassword *dagger.Secret,
+	gcrCreds *dagger.Secret,
 ) error {
 	_, err := m.BuilderContainer(ctx, src).
-		WithRegistryAuth(
-			"registry-1.docker.io",
-			"apoxy",
-			registryPassword,
-		).
-		Publish(ctx, "docker.io/apoxy/gobuilder:latest")
+		WithRegistryAuth(GARRegistry, "_json_key", gcrCreds).
+		Publish(ctx, PublicGARRepo+"/gobuilder:latest")
 	return err
 }
 
@@ -532,7 +535,7 @@ type publishTarget struct {
 func (m *ApoxyCli) PublishImages(
 	ctx context.Context,
 	src *dagger.Directory,
-	registryPassword *dagger.Secret,
+	gcrCreds *dagger.Secret,
 	tag string,
 	sha string,
 ) error {
@@ -566,12 +569,8 @@ func (m *ApoxyCli) PublishImages(
 
 	for _, t := range targets {
 		addr, err := dag.Container().
-			WithRegistryAuth(
-				"registry-1.docker.io",
-				"apoxy",
-				registryPassword,
-			).
-			Publish(ctx, "docker.io/apoxy/"+t.repo+":"+tag, dagger.ContainerPublishOpts{
+			WithRegistryAuth(GARRegistry, "_json_key", gcrCreds).
+			Publish(ctx, PublicGARRepo+"/"+t.repo+":"+tag, dagger.ContainerPublishOpts{
 				PlatformVariants: t.variants,
 			})
 		if err != nil {
@@ -586,16 +585,16 @@ func (m *ApoxyCli) PublishImages(
 func (m *ApoxyCli) PublishHelmRelease(
 	ctx context.Context,
 	src *dagger.Directory,
-	registryPassword *dagger.Secret,
+	gcrCreds *dagger.Secret,
 	tag string,
 ) (string, error) {
 	return dag.Container().
 		From("cgr.dev/chainguard/helm:latest-dev").
 		WithDirectory("/src", src).
 		WithWorkdir("/src").
-		WithSecretVariable("REGISTRY_PASSWORD", registryPassword).
+		WithSecretVariable("REGISTRY_PASSWORD", gcrCreds).
 		WithExec([]string{
-			"sh", "-c", `echo $REGISTRY_PASSWORD | helm registry login registry-1.docker.io -u apoxy --password-stdin`,
+			"sh", "-c", fmt.Sprintf(`echo "$REGISTRY_PASSWORD" | helm registry login %s -u _json_key --password-stdin`, GARRegistry),
 		}).
 		WithExec([]string{
 			"helm", "package",
@@ -607,7 +606,7 @@ func (m *ApoxyCli) PublishHelmRelease(
 		WithExec([]string{
 			"helm", "push",
 			fmt.Sprintf("/tmp/apoxy-gateway-%s.tgz", tag),
-			"oci://registry-1.docker.io/apoxy",
+			"oci://" + PublicGARRepo,
 		}).
 		Stdout(ctx)
 }

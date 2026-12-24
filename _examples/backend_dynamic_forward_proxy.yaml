@@ -70,5 +70,5 @@ spec:
     code:
       goPluginSource:
         oci:
-          repo: registry-1.docker.io/apoxy/websocket
+          repo: us-west1-docker.pkg.dev/apoxy-dev/public/websocket
           tag: "5091d06"
