@@ -41,6 +41,16 @@ const caBundleFloor = "ca-certificates-bundle>=20260909-r3"
 
 const caBundlePath = "/etc/ssl/certs/ca-certificates.crt"
 
+// apkAddLegacyIptables returns an exec that installs pkgs and points the
+// iptables and ip6tables commands at the legacy binary. Wolfi iptables
+// 1.8.13-r7 points them at the nft binary, but all earlier images used legacy.
+func apkAddLegacyIptables(pkgs ...string) []string {
+	script := `apk add -u "$@" && test -x /usr/bin/xtables-legacy-multi && ` +
+		`for n in iptables iptables-save iptables-restore ip6tables ip6tables-save ip6tables-restore; do ` +
+		`ln -sf xtables-legacy-multi /usr/bin/$n || exit 1; done`
+	return append([]string{"sh", "-c", script, "sh"}, pkgs...)
+}
+
 type ApoxyCli struct{}
 
 func canonArchFromGoArch(goarch string) string {
@@ -233,7 +243,7 @@ func (m *ApoxyCli) BuildCLIRelease(
 	buildCtr := m.BuildCLI(ctx, src, platform, tag, sha)
 	return dag.Container(dagger.ContainerOpts{Platform: dagger.Platform(platform)}).
 		From(wolfiBase).
-		WithExec([]string{"apk", "add", "-u", caBundleFloor, "iptables", "ip6tables", "iproute2", "net-tools", "sed", "coreutils"}).
+		WithExec(apkAddLegacyIptables(caBundleFloor, "iptables", "ip6tables", "iproute2", "net-tools", "sed", "coreutils")).
 		WithFile("/bin/apoxy", buildCtr.File("/apoxy")).
 		WithEntrypoint([]string{"/bin/apoxy"})
 }
@@ -920,7 +930,7 @@ func (m *ApoxyCli) BuildBackplane(
 
 	return dag.Container(dagger.ContainerOpts{Platform: p}).
 		From(wolfiBase).
-		WithExec([]string{"apk", "add", "-u", caBundleFloor, "iptables", "ip6tables", "iproute2", "net-tools"}).
+		WithExec(apkAddLegacyIptables(caBundleFloor, "iptables", "ip6tables", "iproute2", "net-tools")).
 		WithFile("/bin/backplane", builder.File(bpOut)).
 		WithFile("/bin/dial-stdio", builder.File(dsOut)).
 		WithFile("/bin/otel-collector", builder.File(otelOut)).
@@ -967,7 +977,7 @@ func (m *ApoxyCli) BuildTunnelproxy(
 
 	return dag.Container(dagger.ContainerOpts{Platform: p}).
 		From(wolfiBase).
-		WithExec([]string{"apk", "add", "-u", caBundleFloor, "iptables", "ip6tables", "iproute2", "net-tools", "sed", "coreutils"}).
+		WithExec(apkAddLegacyIptables(caBundleFloor, "iptables", "ip6tables", "iproute2", "net-tools", "sed", "coreutils")).
 		WithFile("/bin/tunnelproxy", builder.File(tpOut)).
 		WithEntrypoint([]string{"/bin/tunnelproxy"})
 }
@@ -1130,7 +1140,7 @@ func (m *ApoxyCli) buildRunscBinaryImage(
 		From(wolfiBase).
 		// runsc needs a real rootfs (the Sentry chroot reads /etc/localtime) plus
 		// basic net tooling for sandbox setup and the resident egress path.
-		WithExec([]string{"apk", "add", "-u", caBundleFloor, "iptables", "ip6tables", "iproute2"}).
+		WithExec(apkAddLegacyIptables(caBundleFloor, "iptables", "ip6tables", "iproute2")).
 		WithFile("/bin/"+binName, builder.File(out)).
 		WithEntrypoint([]string{"/bin/" + binName})
 }
