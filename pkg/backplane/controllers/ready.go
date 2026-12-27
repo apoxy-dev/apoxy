@@ -14,6 +14,7 @@ import (
 	"github.com/apoxy-dev/apoxy/pkg/backplane/healthchecker"
 
 	corev1alpha2 "github.com/apoxy-dev/apoxy/api/core/v1alpha2"
+	gatewayv1 "github.com/apoxy-dev/apoxy/api/gateway/v1"
 )
 
 // envoyRestartUptime is how long Envoy must run after a restart before the
@@ -63,4 +64,45 @@ func (c *envoyReadyChecker) Check(ctx context.Context) (bool, error) {
 	}
 
 	return false, stderrors.New("envoy is not running")
+}
+
+// gatewayReadyChecker reports whether the listener check of each Gateway of the
+// Proxy is registered. Envoy runs before it has listeners, so without this
+// check a new replica is ready too early. The listener checks do the rest.
+type gatewayReadyChecker struct {
+	r *GatewayReconciler
+}
+
+// ReadyChecker returns a health checker that fails while a Gateway of an
+// existing Proxy has no listener check.
+func (r *GatewayReconciler) ReadyChecker() healthchecker.HealthChecker {
+	return &gatewayReadyChecker{r: r}
+}
+
+// Check implements healthchecker.HealthChecker. The reads fail until the cache
+// is synced, and then the replica is not ready.
+func (c *gatewayReadyChecker) Check(ctx context.Context) (bool, error) {
+	err := c.r.Get(ctx, types.NamespacedName{Name: c.r.proxyName}, &corev1alpha2.Proxy{})
+	if errors.IsNotFound(err) {
+		// See envoyReadyChecker for the reason.
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("failed to get Proxy %s: %w", c.r.proxyName, err)
+	}
+
+	var gws gatewayv1.GatewayList
+	if err := c.r.List(ctx, &gws); err != nil {
+		return false, fmt.Errorf("failed to list Gateways: %w", err)
+	}
+	for i := range gws.Items {
+		gw := &gws.Items[i]
+		if !gw.DeletionTimestamp.IsZero() || !c.r.isGatewayForProxy(gw) || len(c.r.extractEnvoyListeners(gw)) == 0 {
+			continue
+		}
+		if !c.r.healthChecker.Registered(listenerCheckName(gw.Name)) {
+			return false, fmt.Errorf("gateway %s has no listener check yet", gw.Name)
+		}
+	}
+	return true, nil
 }

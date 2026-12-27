@@ -4,13 +4,14 @@ import (
 	"context"
 	"fmt"
 	"strconv"
-	"time"
 
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
@@ -24,9 +25,6 @@ import (
 	corev1alpha2 "github.com/apoxy-dev/apoxy/api/core/v1alpha2"
 	gatewayv1 "github.com/apoxy-dev/apoxy/api/gateway/v1"
 )
-
-// proxyRetryInterval is the time between two reads of a missing Proxy.
-const proxyRetryInterval = 2 * time.Second
 
 var _ reconcile.Reconciler = &GatewayReconciler{}
 
@@ -60,8 +58,7 @@ func (r *GatewayReconciler) Reconcile(ctx context.Context, request reconcile.Req
 	if errors.IsNotFound(err) {
 		// Gateway has been deleted, deregister health checks.
 		if r.healthChecker != nil {
-			hcName := fmt.Sprintf("gateway-%s-listeners", request.Name)
-			r.healthChecker.Unregister(hcName)
+			r.healthChecker.Unregister(listenerCheckName(request.Name))
 		}
 		return reconcile.Result{}, client.IgnoreNotFound(err)
 	}
@@ -81,10 +78,9 @@ func (r *GatewayReconciler) Reconcile(ctx context.Context, request reconcile.Req
 	err = r.Get(ctx, types.NamespacedName{Name: r.proxyName}, proxy)
 	if err != nil {
 		if errors.IsNotFound(err) {
-			// Try again, because the listener health check needs the Proxy and
-			// this controller does not watch it.
+			// The watch on the Proxy starts this again when the Proxy exists.
 			log.Info("Associated Proxy not found", "proxy", r.proxyName)
-			return reconcile.Result{RequeueAfter: proxyRetryInterval}, nil
+			return reconcile.Result{}, nil
 		}
 		return reconcile.Result{}, fmt.Errorf("failed to get Proxy: %w", err)
 	}
@@ -93,10 +89,9 @@ func (r *GatewayReconciler) Reconcile(ctx context.Context, request reconcile.Req
 	if r.healthChecker != nil {
 		listeners := r.extractEnvoyListeners(gw)
 		if len(listeners) > 0 {
-			hcName := fmt.Sprintf("gateway-%s-listeners", gw.Name)
 			adminHost := bootstrap.EnvoyAdminAddress + ":" + strconv.Itoa(bootstrap.EnvoyAdminPort)
 			r.healthChecker.Register(
-				hcName,
+				listenerCheckName(gw.Name),
 				envoy.NewReadyChecker(adminHost, listeners...),
 			)
 			log.Info("Registered listener health checks", "gateway", gw.Name, "listeners", len(listeners))
@@ -109,6 +104,27 @@ func (r *GatewayReconciler) Reconcile(ctx context.Context, request reconcile.Req
 	}
 
 	return reconcile.Result{}, nil
+}
+
+// listenerCheckName returns the name of the listener health check of a Gateway.
+func listenerCheckName(gateway string) string {
+	return fmt.Sprintf("gateway-%s-listeners", gateway)
+}
+
+// gatewaysForProxy returns a request for each Gateway of the Proxy.
+func (r *GatewayReconciler) gatewaysForProxy(ctx context.Context, _ client.Object) []reconcile.Request {
+	var gws gatewayv1.GatewayList
+	if err := r.List(ctx, &gws); err != nil {
+		log.FromContext(ctx).Error(err, "Failed to list the Gateways of the Proxy", "proxy", r.proxyName)
+		return nil
+	}
+	var reqs []reconcile.Request
+	for i := range gws.Items {
+		if r.isGatewayForProxy(&gws.Items[i]) {
+			reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&gws.Items[i])})
+		}
+	}
+	return reqs
 }
 
 // isGatewayForProxy checks if the Gateway is associated with the Proxy managed by this Backplane.
@@ -173,6 +189,10 @@ func (r *GatewayReconciler) updateGatewayStatus(ctx context.Context, gw *gateway
 func (r *GatewayReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&gatewayv1.Gateway{}).
+		Watches(&corev1alpha2.Proxy{},
+			handler.EnqueueRequestsFromMapFunc(r.gatewaysForProxy),
+			builder.WithPredicates(namePredicate(r.proxyName)),
+		).
 		WithOptions(controller.Options{
 			MaxConcurrentReconciles: 1,
 		}).

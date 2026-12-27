@@ -316,11 +316,6 @@ func main() {
 	if err := pctrl.SetupWithManager(ctx, mgr); err != nil {
 		log.Fatalf("failed to set up Backplane controller: %v", err)
 	}
-	if hc != nil {
-		// Register the check before the first probe can get an answer.
-		hc.Register("envoy", pctrl.ReadyChecker())
-		go hc.Start(ctx, *readyProbePort)
-	}
 
 	log.Infof("Starting Gateway controller")
 
@@ -329,6 +324,12 @@ func main() {
 		*proxyName,
 		hc,
 	)
+	if hc != nil {
+		// Register the checks before the first probe can get an answer.
+		hc.Register("envoy", pctrl.ReadyChecker())
+		hc.Register("gateways", gwctrl.ReadyChecker())
+		go hc.Start(ctx, *readyProbePort)
+	}
 	if err := gwctrl.SetupWithManager(mgr); err != nil {
 		log.Fatalf("failed to set up Gateway controller: %v", err)
 	}

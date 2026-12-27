@@ -46,18 +46,39 @@ func (ahc *AggregatedHealthChecker) Unregister(name string) {
 	delete(ahc.checkers, name)
 }
 
+// Registered reports whether a health checker with this name is registered.
+func (ahc *AggregatedHealthChecker) Registered(name string) bool {
+	ahc.mu.RLock()
+	defer ahc.mu.RUnlock()
+	_, ok := ahc.checkers[name]
+	return ok
+}
+
+// next returns a registered checker that is not in done.
+func (ahc *AggregatedHealthChecker) next(done map[string]bool) (string, HealthChecker, bool) {
+	ahc.mu.RLock()
+	defer ahc.mu.RUnlock()
+	for name, checker := range ahc.checkers {
+		if !done[name] {
+			return name, checker, true
+		}
+	}
+	return "", nil, false
+}
+
 // ServeHTTP implements the http.Handler interface for the
 // AggregatedHealthChecker.
 func (ahc *AggregatedHealthChecker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	ahc.mu.RLock()
-	checkers := make(map[string]HealthChecker, len(ahc.checkers))
-	for name, checker := range ahc.checkers {
-		checkers[name] = checker
-	}
-	ahc.mu.RUnlock()
-
-	for name, checker := range checkers {
+	// Also run a checker that is registered during this request. A checker that
+	// passes because of that registration must not give a healthy answer alone.
+	done := map[string]bool{}
+	for {
+		name, checker, ok := ahc.next(done)
+		if !ok {
+			break
+		}
+		done[name] = true
 		healthy, err := checker.Check(ctx)
 		if err != nil || !healthy {
 			log.Errorf("Health check failed for %s: %v", name, err)
