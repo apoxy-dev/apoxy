@@ -6,11 +6,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	apidiscoveryv2 "k8s.io/api/apidiscovery/v2"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
@@ -154,7 +157,7 @@ func TestWaitForAPIs(t *testing.T) {
 			require.NoError(t, err)
 
 			start := time.Now()
-			err = waitForAPIs(context.Background(), cfg, mapper, resources, tc.timeout)
+			err = waitForAPIs(context.Background(), cfg, mapper, resources, tc.timeout, apiCheckTimeout)
 			require.GreaterOrEqual(t, time.Since(start)+100*time.Millisecond, tc.wantWait)
 			require.Less(t, time.Since(start), tc.wantWait+5*time.Second)
 			require.Equal(t, &rest.Config{Host: srv.URL}, cfg, "the shared config changed")
@@ -204,12 +207,69 @@ func TestWaitForAPIsWithStalledServer(t *testing.T) {
 				time.AfterFunc(500*time.Millisecond, cancel)
 			}
 			start := time.Now()
-			err = waitForAPIs(ctx, cfg, mapper, resources, tc.timeout)
+			err = waitForAPIs(ctx, cfg, mapper, resources, tc.timeout, apiCheckTimeout)
 			require.Error(t, err)
 			for _, r := range resources {
 				require.ErrorContains(t, err, r.GetGroupVersionResource().GroupVersion().String())
 			}
 			require.Less(t, time.Since(start), 3*time.Second)
+		})
+	}
+}
+
+// blockedMapper answers a lookup only after release closes.
+type blockedMapper struct {
+	meta.RESTMapper
+	release         chan struct{}
+	inFlight, calls atomic.Int32
+	maxInFlight     atomic.Int32
+}
+
+func (m *blockedMapper) ResourceFor(gvr schema.GroupVersionResource) (schema.GroupVersionResource, error) {
+	m.calls.Add(1)
+	if n := m.inFlight.Add(1); n > m.maxInFlight.Load() {
+		m.maxInFlight.Store(n)
+	}
+	defer m.inFlight.Add(-1)
+	<-m.release
+	return gvr, nil
+}
+
+// TestWaitForAPIsUsesOneMapperLookup checks that a mapper that does not answer
+// gets no second lookup, and that the wait continues when it answers again.
+func TestWaitForAPIsUsesOneMapperLookup(t *testing.T) {
+	resources := []resource.Object{&vpcv1alpha1.VPCNetwork{}, &corev1alpha2.Proxy{}, &policyv1alpha1.RateLimit{}}
+	for _, tc := range []struct {
+		name string
+		// answerAfter is when the mapper starts to answer. Zero means never.
+		answerAfter time.Duration
+		timeout     time.Duration
+		wantCalls   int32
+		wantErr     bool
+	}{
+		{name: "never answers", timeout: 2 * time.Second, wantCalls: 1, wantErr: true},
+		// The first lookup is abandoned, so its group version is read again.
+		{name: "answers late", answerAfter: 700 * time.Millisecond, timeout: 30 * time.Second, wantCalls: 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := newStalledServer(t, resources, func(string) bool { return false })
+			mapper := &blockedMapper{release: make(chan struct{})}
+			release := sync.OnceFunc(func() { close(mapper.release) })
+			defer release()
+			if tc.answerAfter > 0 {
+				time.AfterFunc(tc.answerAfter, release)
+			}
+
+			err := waitForAPIs(context.Background(), &rest.Config{Host: srv.URL}, mapper, resources, tc.timeout, 100*time.Millisecond)
+			require.Equal(t, tc.wantErr, err != nil, "error: %v", err)
+			if tc.wantErr {
+				for _, r := range resources {
+					require.ErrorContains(t, err, r.GetGroupVersionResource().GroupVersion().String())
+				}
+			}
+			require.Equal(t, tc.wantCalls, mapper.calls.Load())
+			require.Equal(t, int32(1), mapper.maxInFlight.Load())
 		})
 	}
 }
@@ -259,5 +319,5 @@ func TestAPIServerIntegrationWaitForAPIs(t *testing.T) {
 	cfg := NewClientConfig(WithClientHost(srv.addr))
 	mapper, err := restMapperProvider(apiCheckTimeout)(cfg, nil)
 	require.NoError(t, err)
-	require.NoError(t, waitForAPIs(context.Background(), cfg, mapper, resources, 10*time.Second))
+	require.NoError(t, waitForAPIs(context.Background(), cfg, mapper, resources, 10*time.Second, apiCheckTimeout))
 }

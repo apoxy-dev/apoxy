@@ -49,12 +49,15 @@ func restMapperProvider(timeout time.Duration) func(*rest.Config, *http.Client) 
 // discovery document that can be older than the state of the aggregator, so an
 // answer from the group version alone does not show that the mapper is ready.
 // That document can also list a group version that does not answer yet.
+//
+// timeout is the time for the whole wait. checkTimeout is the time for one
+// check of one group version.
 func waitForAPIs(
 	ctx context.Context,
 	cfg *rest.Config,
 	mapper meta.RESTMapper,
 	resources []resource.Object,
-	timeout time.Duration,
+	timeout, checkTimeout time.Duration,
 ) error {
 	dc, err := discovery.NewDiscoveryClientForConfig(cfg)
 	if err != nil {
@@ -71,24 +74,32 @@ func waitForAPIs(
 		}
 		byVersion[gv] = append(byVersion[gv], gvr)
 	}
+	// The RESTMapper takes no context and holds a lock during its requests, so
+	// at most one goroutine uses it. More of them would wait for that lock and
+	// delay the controllers after this function returns.
+	mapperBusy := make(chan struct{}, 1)
 	check := func(ctx context.Context, gv schema.GroupVersion) error {
+		ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+		defer cancel()
 		if err := dc.RESTClient().Get().AbsPath("/apis", gv.Group, gv.Version).Do(ctx).Error(); err != nil {
 			return err
 		}
-		for _, gvr := range byVersion[gv] {
-			if _, err := mapper.ResourceFor(gvr); err != nil {
-				return err
-			}
+		select {
+		case mapperBusy <- struct{}{}:
+		default:
+			return errors.New("an earlier lookup of the RESTMapper is not complete")
 		}
-		return nil
-	}
-	// The RESTMapper takes no context, so wait for the check in a goroutine.
-	// The goroutine ends when the requests of the RESTMapper time out.
-	checkWithTimeout := func(ctx context.Context, gv schema.GroupVersion) error {
-		ctx, cancel := context.WithTimeout(ctx, apiCheckTimeout)
-		defer cancel()
 		done := make(chan error, 1)
-		go func() { done <- check(ctx, gv) }()
+		go func() {
+			var err error
+			for _, gvr := range byVersion[gv] {
+				if _, err = mapper.ResourceFor(gvr); err != nil {
+					break
+				}
+			}
+			<-mapperBusy
+			done <- err
+		}()
 		select {
 		case err := <-done:
 			return err
@@ -108,7 +119,7 @@ func waitForAPIs(
 		for _, gv := range pending {
 			err := ctx.Err()
 			if err == nil {
-				err = checkWithTimeout(ctx, gv)
+				err = check(ctx, gv)
 			}
 			if err != nil {
 				errs = append(errs, fmt.Errorf("%s: %w", gv, err))

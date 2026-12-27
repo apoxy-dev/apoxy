@@ -821,7 +821,7 @@ func (m *Manager) Start(
 
 		// The controllers and the migration read most of the served APIs. The
 		// list is all of them, so that a new controller needs no change here.
-		if err := waitForAPIs(ctx, dOpts.clientConfig, m.manager.GetRESTMapper(), dOpts.resources, apiWaitTimeout); err != nil {
+		if err := waitForAPIs(ctx, dOpts.clientConfig, m.manager.GetRESTMapper(), dOpts.resources, apiWaitTimeout, apiCheckTimeout); err != nil {
 			if ctx.Err() != nil {
 				return fmt.Errorf("failed to wait for the served APIs: %w", err)
 			}
