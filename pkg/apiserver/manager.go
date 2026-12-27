@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -18,7 +19,6 @@ import (
 	"github.com/sirupsen/logrus"
 	tclient "go.temporal.io/sdk/client"
 	"golang.org/x/sync/errgroup"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/conversion"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -47,7 +47,6 @@ import (
 
 	a3yinformers "github.com/apoxy-dev/apoxy/client/informers"
 	a3yclient "github.com/apoxy-dev/apoxy/client/versioned"
-	a3yscheme "github.com/apoxy-dev/apoxy/client/versioned/scheme"
 	"github.com/apoxy-dev/apoxy/config"
 	a3yadmission "github.com/apoxy-dev/apoxy/pkg/apiserver/admission"
 	"github.com/apoxy-dev/apoxy/pkg/apiserver/auth"
@@ -172,34 +171,6 @@ func waitForReadyz(url string, timeout time.Duration) error {
 		select {
 		case <-t.C:
 			return errors.New("timed out waiting for readyz")
-		case <-time.After(retryTimeout):
-		}
-	}
-}
-
-func waitForAPIService(ctx context.Context, c *rest.Config, groupVersion metav1.GroupVersion, timeout time.Duration) error {
-	log.Infof("Waiting for API service %v ...", groupVersion)
-	t := time.NewTimer(timeout)
-	retryTimeout := 200 * time.Millisecond
-	c.GroupVersion = &schema.GroupVersion{Group: groupVersion.Group, Version: groupVersion.Version}
-	c.APIPath = "/apis"
-	c.NegotiatedSerializer = a3yscheme.Codecs.WithoutConversion()
-	client, err := rest.RESTClientFor(c)
-	if err != nil {
-		return fmt.Errorf("failed to create unversioned REST client: %w", err)
-	}
-
-	for {
-		r := client.Get().RequestURI(fmt.Sprintf("/apis/%v", groupVersion)).Do(ctx)
-		if r.Error() == nil {
-			return nil
-		}
-
-		log.Debugf("failed to get API service: %v", r.Error())
-
-		select {
-		case <-t.C:
-			return errors.New("timed out waiting for API service")
 		case <-time.After(retryTimeout):
 		}
 	}
@@ -847,8 +818,15 @@ func (m *Manager) Start(
 	if !dOpts.skipBuiltinControllers {
 		log.Infof("Starting API server built-in controllers")
 
-		if err := waitForAPIService(ctx, m.manager.GetConfig(), corev1alpha2.GroupVersion, 2*time.Minute); err != nil {
-			return fmt.Errorf("failed to wait for APIService %s: %v", corev1alpha2.GroupVersion.Group, err)
+		// The controllers and the migration read most of the served APIs. The
+		// list is all of them, so that a new controller needs no change here.
+		if err := waitForAPIs(ctx, dOpts.clientConfig, m.manager.GetRESTMapper(), dOpts.resources, apiWaitTimeout); err != nil {
+			if ctx.Err() != nil {
+				return fmt.Errorf("failed to wait for the served APIs: %w", err)
+			}
+			// An API that no controller reads can be missing from the
+			// aggregator. A controller that needs a missing API fails below.
+			slog.Warn("Some served APIs are not available", "timeout", apiWaitTimeout, "error", err)
 		}
 
 		// One-shot migration of legacy core/v1alpha2 Tunnel/TunnelAgent objects to
