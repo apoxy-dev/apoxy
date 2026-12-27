@@ -174,23 +174,6 @@ func main() {
 		}
 	}
 
-	log.Infof("Setting up K/V store")
-	kv := kvstore.New(*k8sKVNamespace, *k8sKVPeerSelector)
-	if *devMode {
-		kv = kvstore.NewDev()
-	}
-	kvStarted := make(chan struct{})
-	go func() {
-		if err := kv.Start(kvStarted); err != nil {
-			log.Fatalf("Failed to start K/V store: %v", err)
-		}
-	}()
-	select {
-	case <-kvStarted:
-	case <-ctx.Done():
-		log.Fatalf("Failed to start K/V store: %v", ctx.Err())
-	}
-
 	log.Infof("Setting up WASM runtime")
 
 	ls, err := net.Listen("tcp", fmt.Sprintf(":%d", *wasmExtProcPort))
@@ -421,9 +404,26 @@ func main() {
 	}
 	log.Infof("Metrics proxy server started on port %d", *metricsPort)
 
-	// Setup SIGTERM handler.
+	// Join the K/V cluster after all the setup that can fail. An exit with no
+	// leave makes the other members send to a closed port. The manager starts
+	// Envoy, whose plugins use the store, so join before it starts. A SIGTERM
+	// during the join waits in sig, and the handler below then leaves.
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM)
+	log.Infof("Setting up K/V store")
+	kv := kvstore.New(*k8sKVNamespace, *k8sKVPeerSelector)
+	if *devMode {
+		kv = kvstore.NewDev()
+	}
+	kvStarted := make(chan struct{})
+	go func() {
+		if err := kv.Start(kvStarted); err != nil {
+			log.Fatalf("Failed to start K/V store: %v", err)
+		}
+	}()
+	<-kvStarted
+
+	// Setup SIGTERM handler.
 	go func() {
 		<-sig
 		log.Infof("Received SIGTERM, shutting down")
@@ -446,6 +446,13 @@ func main() {
 
 	log.Infof("Starting manager")
 	if err := mgr.Start(ctx); err != nil {
+		if *kvLeaveOnShutdown {
+			stopCtx, cancel := context.WithTimeout(ctx, defaultShutdownBudget.leave)
+			if err := kv.Stop(stopCtx); err != nil {
+				log.Errorf("Failed to leave the K/V cluster: %v", err)
+			}
+			cancel()
+		}
 		log.Fatalf("unable to start manager: %v", err)
 	}
 }
