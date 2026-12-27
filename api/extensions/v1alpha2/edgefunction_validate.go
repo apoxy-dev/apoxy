@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	runtime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/utils/ptr"
@@ -179,7 +180,12 @@ func (r *EdgeFunction) Validate(ctx context.Context) field.ErrorList {
 	return r.validate()
 }
 
-func (r *EdgeFunction) ValidateUpdate(ctx context.Context, obj runtime.Object) field.ErrorList {
-	fun := obj.(*EdgeFunction)
-	return fun.validate()
+// ValidateUpdate validates the receiver, which is the new object. The argument
+// is the stored object. Status and finalizer writes do not change the spec, so
+// they must continue to work on an object that was stored with an invalid spec.
+func (r *EdgeFunction) ValidateUpdate(ctx context.Context, old runtime.Object) field.ErrorList {
+	if o, ok := old.(*EdgeFunction); ok && equality.Semantic.DeepEqual(o.Spec, r.Spec) {
+		return nil
+	}
+	return r.validate()
 }

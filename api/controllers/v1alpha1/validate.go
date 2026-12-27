@@ -3,6 +3,7 @@ package v1alpha1
 import (
 	"context"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	runtime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -43,7 +44,12 @@ func (r *Proxy) Validate(ctx context.Context) field.ErrorList {
 	return r.validate()
 }
 
-func (r *Proxy) ValidateUpdate(ctx context.Context, obj runtime.Object) field.ErrorList {
-	p := obj.(*Proxy)
-	return p.validate()
+// ValidateUpdate validates the receiver, which is the new object. The argument
+// is the stored object. Status and finalizer writes do not change the spec, so
+// they must continue to work on an object that was stored with an invalid spec.
+func (r *Proxy) ValidateUpdate(ctx context.Context, old runtime.Object) field.ErrorList {
+	if o, ok := old.(*Proxy); ok && equality.Semantic.DeepEqual(o.Spec, r.Spec) {
+		return nil
+	}
+	return r.validate()
 }

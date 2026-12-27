@@ -155,7 +155,7 @@ func TestValidateUpdate_CloudTelemetryRejected(t *testing.T) {
 		Tracing: &ProxyTracing{Enabled: true},
 	})
 
-	errs := old.ValidateUpdate(context.Background(), updated)
+	errs := updated.ValidateUpdate(context.Background(), old)
 	if len(errs) != 1 {
 		t.Fatalf("ValidateUpdate() returned %d errors, want 1: %v", len(errs), errs)
 	}

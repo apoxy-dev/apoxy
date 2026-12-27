@@ -3,10 +3,10 @@ package v1alpha2
 import (
 	"context"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	runtime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
-	"github.com/apoxy-dev/apoxy/api/resource"
 	"github.com/apoxy-dev/apoxy/api/resource/resourcestrategy"
 )
 
@@ -19,18 +19,14 @@ func (c *CloudMonitoringIntegration) Validate(ctx context.Context) field.ErrorLi
 	return c.validate()
 }
 
-func (c *CloudMonitoringIntegration) ValidateUpdate(ctx context.Context, obj runtime.Object) field.ErrorList {
-	cmi := &CloudMonitoringIntegration{}
-	// XXX: Conversion needs to happen in apiserver-runtime before validation hooks are called.
-	if mv, ok := obj.(resource.MultiVersionObject); ok {
-		mv.ConvertToStorageVersion(cmi)
-	} else if cmi, ok = obj.(*CloudMonitoringIntegration); !ok {
-		return field.ErrorList{
-			field.Invalid(field.NewPath("kind"), obj.GetObjectKind().GroupVersionKind().Kind, "expected CloudMonitoringIntegration"),
-		}
+// ValidateUpdate validates the receiver, which is the new object. The argument
+// is the stored object. Status and finalizer writes do not change the spec, so
+// they must continue to work on an object that was stored with an invalid spec.
+func (c *CloudMonitoringIntegration) ValidateUpdate(ctx context.Context, old runtime.Object) field.ErrorList {
+	if o, ok := old.(*CloudMonitoringIntegration); ok && equality.Semantic.DeepEqual(o.Spec, c.Spec) {
+		return nil
 	}
-
-	return cmi.validate()
+	return c.validate()
 }
 
 // validate performs validation of the CloudMonitoringIntegration.

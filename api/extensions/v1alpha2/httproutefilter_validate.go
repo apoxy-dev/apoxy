@@ -3,10 +3,10 @@ package v1alpha2
 import (
 	"context"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
-	"github.com/apoxy-dev/apoxy/api/resource"
 	"github.com/apoxy-dev/apoxy/api/resource/resourcestrategy"
 )
 
@@ -17,16 +17,14 @@ func (h *HTTPRouteFilter) Validate(ctx context.Context) field.ErrorList {
 	return h.validate()
 }
 
-func (h *HTTPRouteFilter) ValidateUpdate(ctx context.Context, obj runtime.Object) field.ErrorList {
-	hrf := &HTTPRouteFilter{}
-	if mv, ok := obj.(resource.MultiVersionObject); ok {
-		mv.ConvertToStorageVersion(hrf)
-	} else if hrf, ok = obj.(*HTTPRouteFilter); !ok {
-		return field.ErrorList{
-			field.Invalid(field.NewPath("kind"), obj.GetObjectKind().GroupVersionKind().Kind, "expected HTTPRouteFilter"),
-		}
+// ValidateUpdate validates the receiver, which is the new object. The argument
+// is the stored object. Status and finalizer writes do not change the spec, so
+// they must continue to work on an object that was stored with an invalid spec.
+func (h *HTTPRouteFilter) ValidateUpdate(ctx context.Context, old runtime.Object) field.ErrorList {
+	if o, ok := old.(*HTTPRouteFilter); ok && equality.Semantic.DeepEqual(o.Spec, h.Spec) {
+		return nil
 	}
-	return hrf.validate()
+	return h.validate()
 }
 
 func (h *HTTPRouteFilter) validate() field.ErrorList {

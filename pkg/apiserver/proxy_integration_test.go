@@ -49,6 +49,11 @@ func TestAPIServerIntegrationProxyListeners(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 2, edited.Generation)
 
+	invalid := edited.DeepCopy()
+	invalid.Spec.Listeners[1].HTTP2.OnInvalidMessage = "unknown"
+	_, err = proxies.Update(ctx, invalid, metav1.UpdateOptions{})
+	require.True(t, apierrors.IsInvalid(err), "error: %v", err)
+
 	_, err = proxies.Create(ctx, &corev1alpha2.Proxy{
 		ObjectMeta: metav1.ObjectMeta{Name: "invalid"},
 		Spec: corev1alpha2.ProxySpec{Listeners: []corev1alpha2.ProxyListener{

@@ -3,6 +3,7 @@ package v1alpha
 import (
 	"context"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	runtime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
@@ -18,12 +19,14 @@ func (c *CloudMonitoringIntegration) Validate(ctx context.Context) field.ErrorLi
 	return c.validate()
 }
 
-func (c *CloudMonitoringIntegration) ValidateUpdate(ctx context.Context, obj runtime.Object) field.ErrorList {
-	cmi, ok := obj.(*CloudMonitoringIntegration)
-	if ok {
-		return cmi.validate()
+// ValidateUpdate validates the receiver, which is the new object. The argument
+// is the stored object. Status and finalizer writes do not change the spec, so
+// they must continue to work on an object that was stored with an invalid spec.
+func (c *CloudMonitoringIntegration) ValidateUpdate(ctx context.Context, old runtime.Object) field.ErrorList {
+	if o, ok := old.(*CloudMonitoringIntegration); ok && equality.Semantic.DeepEqual(o.Spec, c.Spec) {
+		return nil
 	}
-	return field.ErrorList{}
+	return c.validate()
 }
 
 // validate performs validation of the CloudMonitoringIntegration.
