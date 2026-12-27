@@ -79,6 +79,10 @@ type backoffMap map[string]*nodeBackoff
 
 type snapshotCache struct {
 	cachev3.SnapshotCache
+	// versionPrefix is different for each process. After a restart an Envoy can
+	// reconnect before the first snapshot and send the version of the old
+	// process. It gets no answer if the first snapshot has the same version.
+	versionPrefix   string
 	snapshotVersion int64
 	lastSnapshot    snapshotMap
 	// lastHashes tracks per-resource content hashes of the last snapshot per
@@ -116,6 +120,7 @@ func NewSnapshotCache(ads bool, logger *slog.Logger, resources *message.Provider
 	}
 	return &snapshotCache{
 		SnapshotCache: cachev3.NewSnapshotCache(ads, &Hash, l),
+		versionPrefix: strconv.FormatInt(time.Now().UnixNano(), 36) + "-",
 		lastSnapshot:  make(snapshotMap),
 		lastHashes:    make(map[string]resourceHashes),
 
@@ -127,7 +132,7 @@ func NewSnapshotCache(ads bool, logger *slog.Logger, resources *message.Provider
 }
 
 // newSnapshotVersion increments the current snapshotVersion
-// and returns as a string.
+// and returns it as a string after the prefix of this process.
 func (s *snapshotCache) newSnapshotVersion() string {
 	// Reset the snapshotVersion if it ever hits max size.
 	if s.snapshotVersion == math.MaxInt64 {
@@ -136,7 +141,7 @@ func (s *snapshotCache) newSnapshotVersion() string {
 
 	// Increment the snapshot version & return as string.
 	s.snapshotVersion++
-	return strconv.FormatInt(s.snapshotVersion, 10)
+	return s.versionPrefix + strconv.FormatInt(s.snapshotVersion, 10)
 }
 
 // GenerateNewSnapshot takes a table of resources (the output from the IR->xDS

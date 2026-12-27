@@ -81,6 +81,22 @@ func openDeltaStream(ctx context.Context, c discoveryv3.AggregatedDiscoveryServi
 	}, nil
 }
 
+// serveCache starts an xDS server for the cache and returns a client of it.
+func serveCache(t *testing.T, ctx context.Context, sc *snapshotCache) discoveryv3.AggregatedDiscoveryServiceClient {
+	t.Helper()
+	lis := bufconn.Listen(1 << 20)
+	srv := grpc.NewServer()
+	discoveryv3.RegisterAggregatedDiscoveryServiceServer(srv, serverv3.NewServer(ctx, sc, sc))
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+	conn, err := grpc.NewClient("passthrough:///xds",
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	return discoveryv3.NewAggregatedDiscoveryServiceClient(conn)
+}
+
 // TestNackDoesNotStopOtherNodes checks that the backoff of a node that refuses
 // its config does not delay the other nodes, and ends with the stream.
 func TestNackDoesNotStopOtherNodes(t *testing.T) {
@@ -108,17 +124,7 @@ func TestNackDoesNotStopOtherNodes(t *testing.T) {
 			})
 			require.NoError(t, err)
 
-			lis := bufconn.Listen(1 << 20)
-			srv := grpc.NewServer()
-			discoveryv3.RegisterAggregatedDiscoveryServiceServer(srv, serverv3.NewServer(ctx, sc, sc))
-			go func() { _ = srv.Serve(lis) }()
-			defer srv.Stop()
-			conn, err := grpc.NewClient("passthrough:///xds",
-				grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }),
-				grpc.WithTransportCredentials(insecure.NewCredentials()))
-			require.NoError(t, err)
-			defer conn.Close()
-			client := discoveryv3.NewAggregatedDiscoveryServiceClient(conn)
+			client := serveCache(t, ctx, sc)
 
 			badCtx, closeBad := context.WithCancel(ctx)
 			defer closeBad()
