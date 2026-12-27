@@ -289,7 +289,6 @@ func main() {
 	var hc *healthchecker.AggregatedHealthChecker
 	if *readyProbePort != 0 {
 		hc = healthchecker.NewAggregatedHealthChecker()
-		go hc.Start(ctx, *readyProbePort)
 	}
 
 	// Is there a port specified in the API server address?
@@ -316,6 +315,11 @@ func main() {
 	}
 	if err := pctrl.SetupWithManager(ctx, mgr); err != nil {
 		log.Fatalf("failed to set up Backplane controller: %v", err)
+	}
+	if hc != nil {
+		// Register the check before the first probe can get an answer.
+		hc.Register("envoy", pctrl.ReadyChecker())
+		go hc.Start(ctx, *readyProbePort)
 	}
 
 	log.Infof("Starting Gateway controller")
