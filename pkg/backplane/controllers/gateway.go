@@ -18,7 +18,6 @@ import (
 
 	"github.com/apoxy-dev/apoxy/pkg/backplane/envoy"
 	"github.com/apoxy-dev/apoxy/pkg/backplane/healthchecker"
-	"github.com/apoxy-dev/apoxy/pkg/gateway/gatewayapi"
 	"github.com/apoxy-dev/apoxy/pkg/gateway/xds/bootstrap"
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 
@@ -141,8 +140,16 @@ func (r *GatewayReconciler) isGatewayForProxy(gw *gatewayv1.Gateway) bool {
 	return ref.Kind == "Proxy" && ref.Name == r.proxyName
 }
 
-// extractEnvoyListeners converts Gateway listeners to Envoy listener format for health checking.
+// extractEnvoyListeners converts Gateway listeners to Envoy listener format for
+// health checking. Envoy has one listener for all Gateway listeners that share a
+// port and a protocol, and its name is not always the name of the Gateway
+// listener. So the result has each port and protocol one time and no name.
 func (r *GatewayReconciler) extractEnvoyListeners(gw *gatewayv1.Gateway) []*envoy.Listener {
+	type portKey struct {
+		port     gwapiv1.PortNumber
+		protocol corev3.SocketAddress_Protocol
+	}
+	seen := map[portKey]bool{}
 	listeners := make([]*envoy.Listener, 0, len(gw.Spec.Listeners))
 
 	for _, l := range gw.Spec.Listeners {
@@ -156,8 +163,13 @@ func (r *GatewayReconciler) extractEnvoyListeners(gw *gatewayv1.Gateway) []*envo
 			continue
 		}
 
+		key := portKey{port: l.Port, protocol: protocol}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+
 		listeners = append(listeners, &envoy.Listener{
-			Name: gatewayapi.ListenerName(gw.Namespace, gw.Name, l.Name),
 			Address: corev3.Address{
 				Address: &corev3.Address_SocketAddress{
 					SocketAddress: &corev3.SocketAddress{

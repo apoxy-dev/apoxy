@@ -18,6 +18,7 @@ import (
 // which can stop answering.
 const readyCheckTimeout = 2 * time.Second
 
+// Listener is an expected Envoy listener. An empty Name matches each name.
 type Listener struct {
 	Name    string
 	Address corev3.Address
@@ -67,20 +68,23 @@ func (hc *readyChecker) Check(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("failed to unmarshal listeners: %w", err)
 	}
 
+	// Envoy does not report the protocol, so a UDP listener looks like a TCP
+	// listener. Use each status one time, so that TCP and UDP on one port need
+	// two Envoy listeners.
+	used := make([]bool, len(adminListeners.ListenerStatuses))
 	for _, l := range hc.listeners {
 		found := false
-		for _, ls := range adminListeners.ListenerStatuses {
+		for i, ls := range adminListeners.ListenerStatuses {
 			nameMatch := l.Name == "" || l.Name == ls.Name
-			if nameMatch &&
-				l.Address.GetSocketAddress().GetPortValue() == ls.LocalAddress.GetSocketAddress().GetPortValue() &&
-				l.Address.GetSocketAddress().GetProtocol() == ls.LocalAddress.GetSocketAddress().GetProtocol() {
+			if !used[i] && nameMatch &&
+				l.Address.GetSocketAddress().GetPortValue() == ls.LocalAddress.GetSocketAddress().GetPortValue() {
+				used[i] = true
 				found = true
 				break
 			}
-			log.Debugf("Listener not matched: name=%s, port=%d, protocol=%s",
+			log.Debugf("Listener not matched: name=%s, port=%d",
 				ls.Name,
-				ls.LocalAddress.GetSocketAddress().GetPortValue(),
-				ls.LocalAddress.GetSocketAddress().GetProtocol())
+				ls.LocalAddress.GetSocketAddress().GetPortValue())
 		}
 		if !found {
 			log.Infof("Listener not found: name=%s, port=%d, protocol=%s",

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -101,6 +102,55 @@ func TestGatewayReadyChecker(t *testing.T) {
 				hc.Register(listenerCheckName(name), envoy.NewReadyChecker(""))
 			}
 			got, err := NewGatewayReconciler(c, "proxy", hc).ReadyChecker().Check(context.Background())
+			require.Equal(t, tc.want, got)
+			require.Equal(t, tc.want, err == nil, "error: %v", err)
+		})
+	}
+}
+
+// TestGatewayListenerCheck compares Gateway listeners with answers that Envoy
+// 1.36.2 gave on /listeners. That answer has no protocol.
+func TestGatewayListenerCheck(t *testing.T) {
+	status := func(name, port string) string {
+		return `{"name":"` + name + `","local_address":{"socket_address":{"address":"0.0.0.0","port_value":` + port + `}}}`
+	}
+	https := status("/gw/https-a", "443")
+	http80 := status("/gw/http", "80")
+	udp := status("/gw/dns/udp-route", "5353")
+	listener := func(name string, port gwapiv1.PortNumber, protocol gwapiv1.ProtocolType) gwapiv1.Listener {
+		return gwapiv1.Listener{Name: gwapiv1.SectionName(name), Port: port, Protocol: protocol}
+	}
+	httpsA := listener("https-a", 443, gwapiv1.HTTPSProtocolType)
+	httpsB := listener("https-b", 443, gwapiv1.HTTPSProtocolType)
+	httpL := listener("http", 80, gwapiv1.HTTPProtocolType)
+	udpL := listener("dns", 5353, gwapiv1.UDPProtocolType)
+	tcpL := listener("dns-tcp", 5353, gwapiv1.TCPProtocolType)
+
+	for _, tc := range []struct {
+		name      string
+		gateway   string
+		listeners []gwapiv1.Listener
+		envoy     []string
+		want      bool
+	}{
+		{name: "two HTTPS listeners on one port", listeners: []gwapiv1.Listener{httpsA, httpsB}, envoy: []string{https}, want: true},
+		{name: "second Gateway on the same port", gateway: "gw2", listeners: []gwapiv1.Listener{httpsB}, envoy: []string{https}, want: true},
+		{name: "HTTP and HTTPS on two ports", listeners: []gwapiv1.Listener{httpL, httpsA}, envoy: []string{https, http80}, want: true},
+		{name: "UDP", listeners: []gwapiv1.Listener{udpL}, envoy: []string{https, http80, udp}, want: true},
+		{name: "one port is missing", listeners: []gwapiv1.Listener{httpL, httpsA}, envoy: []string{https, udp}},
+		{name: "UDP port is missing", listeners: []gwapiv1.Listener{udpL}, envoy: []string{https, http80}},
+		{name: "TCP and UDP on one port", listeners: []gwapiv1.Listener{udpL, tcpL}, envoy: []string{udp, status("/gw/dns-tcp", "5353")}, want: true},
+		{name: "TCP and UDP on one port and one is missing", listeners: []gwapiv1.Listener{udpL, tcpL}, envoy: []string{udp}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"listener_statuses":[` + strings.Join(tc.envoy, ",") + `]}`))
+			}))
+			defer srv.Close()
+			gw := testGateway(tc.gateway, "proxy", "")
+			gw.Spec.Listeners = tc.listeners
+			listeners := NewGatewayReconciler(nil, "proxy", nil).extractEnvoyListeners(gw)
+			got, err := envoy.NewReadyChecker(strings.TrimPrefix(srv.URL, "http://"), listeners...).Check(context.Background())
 			require.Equal(t, tc.want, got)
 			require.Equal(t, tc.want, err == nil, "error: %v", err)
 		})
