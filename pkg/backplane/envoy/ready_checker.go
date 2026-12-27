@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"time"
 
 	adminv3 "github.com/envoyproxy/go-control-plane/envoy/admin/v3"
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
@@ -12,6 +13,10 @@ import (
 
 	"github.com/apoxy-dev/apoxy/pkg/log"
 )
+
+// readyCheckTimeout is the time for one readiness call to the Envoy admin API,
+// which can stop answering.
+const readyCheckTimeout = 2 * time.Second
 
 type Listener struct {
 	Name    string
@@ -40,7 +45,13 @@ func (hc *readyChecker) Check(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("admin host not set")
 	}
 
-	resp, err := http.Get(fmt.Sprintf("http://%s/listeners?format=json", hc.adminHost))
+	ctx, cancel := context.WithTimeout(ctx, readyCheckTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://%s/listeners?format=json", hc.adminHost), nil)
+	if err != nil {
+		return false, fmt.Errorf("failed to create listeners request: %w", err)
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return false, fmt.Errorf("failed to get listeners from admin endpoint: %w", err)
 	}

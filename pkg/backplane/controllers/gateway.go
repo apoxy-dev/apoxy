@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
@@ -23,6 +24,9 @@ import (
 	corev1alpha2 "github.com/apoxy-dev/apoxy/api/core/v1alpha2"
 	gatewayv1 "github.com/apoxy-dev/apoxy/api/gateway/v1"
 )
+
+// proxyRetryInterval is the time between two reads of a missing Proxy.
+const proxyRetryInterval = 2 * time.Second
 
 var _ reconcile.Reconciler = &GatewayReconciler{}
 
@@ -77,8 +81,10 @@ func (r *GatewayReconciler) Reconcile(ctx context.Context, request reconcile.Req
 	err = r.Get(ctx, types.NamespacedName{Name: r.proxyName}, proxy)
 	if err != nil {
 		if errors.IsNotFound(err) {
+			// Try again, because the listener health check needs the Proxy and
+			// this controller does not watch it.
 			log.Info("Associated Proxy not found", "proxy", r.proxyName)
-			return reconcile.Result{}, nil
+			return reconcile.Result{RequeueAfter: proxyRetryInterval}, nil
 		}
 		return reconcile.Result{}, fmt.Errorf("failed to get Proxy: %w", err)
 	}
