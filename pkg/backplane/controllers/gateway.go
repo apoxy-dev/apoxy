@@ -55,11 +55,8 @@ func (r *GatewayReconciler) Reconcile(ctx context.Context, request reconcile.Req
 	gw := &gatewayv1.Gateway{}
 	err := r.Get(ctx, request.NamespacedName, gw)
 	if errors.IsNotFound(err) {
-		// Gateway has been deleted, deregister health checks.
-		if r.healthChecker != nil {
-			r.healthChecker.Unregister(listenerCheckName(request.Name))
-		}
-		return reconcile.Result{}, client.IgnoreNotFound(err)
+		r.setListenerCheck(request.Name, nil)
+		return reconcile.Result{}, nil
 	}
 	if err != nil {
 		return reconcile.Result{}, fmt.Errorf("failed to get Gateway: %w", err)
@@ -67,6 +64,7 @@ func (r *GatewayReconciler) Reconcile(ctx context.Context, request reconcile.Req
 
 	if !r.isGatewayForProxy(gw) {
 		log.Info("Gateway not associated with this proxy", "gateway", gw.Name, "proxy", r.proxyName)
+		r.setListenerCheck(gw.Name, nil)
 		return reconcile.Result{}, nil
 	}
 
@@ -79,22 +77,20 @@ func (r *GatewayReconciler) Reconcile(ctx context.Context, request reconcile.Req
 		if errors.IsNotFound(err) {
 			// The watch on the Proxy starts this again when the Proxy exists.
 			log.Info("Associated Proxy not found", "proxy", r.proxyName)
+			r.setListenerCheck(gw.Name, nil)
 			return reconcile.Result{}, nil
 		}
 		return reconcile.Result{}, fmt.Errorf("failed to get Proxy: %w", err)
 	}
 
-	// Extract listeners from Gateway spec and register health checks.
-	if r.healthChecker != nil {
-		listeners := r.extractEnvoyListeners(gw)
-		if len(listeners) > 0 {
-			adminHost := bootstrap.EnvoyAdminAddress + ":" + strconv.Itoa(bootstrap.EnvoyAdminPort)
-			r.healthChecker.Register(
-				listenerCheckName(gw.Name),
-				envoy.NewReadyChecker(adminHost, listeners...),
-			)
-			log.Info("Registered listener health checks", "gateway", gw.Name, "listeners", len(listeners))
-		}
+	// Envoy has no listeners for a Gateway that is being deleted.
+	var listeners []*envoy.Listener
+	if gw.DeletionTimestamp.IsZero() {
+		listeners = r.extractEnvoyListeners(gw)
+	}
+	r.setListenerCheck(gw.Name, listeners)
+	if len(listeners) > 0 {
+		log.Info("Registered listener health checks", "gateway", gw.Name, "listeners", len(listeners))
 	}
 
 	err = r.updateGatewayStatus(ctx, gw, proxy)
@@ -108,6 +104,20 @@ func (r *GatewayReconciler) Reconcile(ctx context.Context, request reconcile.Req
 // listenerCheckName returns the name of the listener health check of a Gateway.
 func listenerCheckName(gateway string) string {
 	return fmt.Sprintf("gateway-%s-listeners", gateway)
+}
+
+// setListenerCheck registers the listener health check of a Gateway. With no
+// listeners it removes the check, which would fail until the next restart.
+func (r *GatewayReconciler) setListenerCheck(gateway string, listeners []*envoy.Listener) {
+	if r.healthChecker == nil {
+		return
+	}
+	if len(listeners) == 0 {
+		r.healthChecker.Unregister(listenerCheckName(gateway))
+		return
+	}
+	adminHost := bootstrap.EnvoyAdminAddress + ":" + strconv.Itoa(bootstrap.EnvoyAdminPort)
+	r.healthChecker.Register(listenerCheckName(gateway), envoy.NewReadyChecker(adminHost, listeners...))
 }
 
 // gatewaysForProxy returns a request for each Gateway of the Proxy.

@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/rest"
 	toolscache "k8s.io/client-go/tools/cache"
@@ -23,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	corev1alpha2 "github.com/apoxy-dev/apoxy/api/core/v1alpha2"
@@ -153,6 +155,89 @@ func TestGatewayListenerCheck(t *testing.T) {
 			got, err := envoy.NewReadyChecker(strings.TrimPrefix(srv.URL, "http://"), listeners...).Check(context.Background())
 			require.Equal(t, tc.want, got)
 			require.Equal(t, tc.want, err == nil, "error: %v", err)
+		})
+	}
+}
+
+// TestGatewayReconcilerRemovesListenerCheck changes a Gateway that has a
+// listener check, and checks that a Gateway with no listeners on this Proxy
+// does not keep the replica unready.
+func TestGatewayReconcilerRemovesListenerCheck(t *testing.T) {
+	ctx := context.Background()
+	update := func(change func(*gatewayv1.Gateway)) func(*testing.T, client.Client, *gatewayv1.Gateway) {
+		return func(t *testing.T, c client.Client, gw *gatewayv1.Gateway) {
+			change(gw)
+			require.NoError(t, c.Update(ctx, gw))
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*testing.T, client.Client, *gatewayv1.Gateway)
+		// second adds a Gateway that does not change.
+		second bool
+		// keep is true when the changed Gateway keeps its check.
+		keep bool
+	}{
+		{name: "Gateway keeps its listeners", keep: true, change: update(func(gw *gatewayv1.Gateway) {
+			gw.Labels = map[string]string{"a": "b"}
+		})},
+		{name: "Gateway is not found", change: func(t *testing.T, c client.Client, gw *gatewayv1.Gateway) {
+			require.NoError(t, c.Delete(ctx, gw))
+		}},
+		{name: "Gateway is being deleted", change: func(t *testing.T, c client.Client, gw *gatewayv1.Gateway) {
+			gw.Finalizers = []string{"apoxy.dev/test"}
+			require.NoError(t, c.Update(ctx, gw))
+			require.NoError(t, c.Delete(ctx, gw))
+			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(gw), gw))
+			require.False(t, gw.DeletionTimestamp.IsZero())
+		}},
+		{name: "Gateway moves to a different Proxy", change: update(func(gw *gatewayv1.Gateway) {
+			gw.Spec.Infrastructure.ParametersRef.Name = "other"
+		})},
+		{name: "Gateway has no parametersRef", change: update(func(gw *gatewayv1.Gateway) {
+			gw.Spec.Infrastructure.ParametersRef = nil
+		})},
+		{name: "Proxy is not found", change: func(t *testing.T, c client.Client, _ *gatewayv1.Gateway) {
+			require.NoError(t, c.Delete(ctx, &corev1alpha2.Proxy{ObjectMeta: metav1.ObjectMeta{Name: "proxy"}}))
+		}},
+		{name: "Gateway has no usable listener", change: update(func(gw *gatewayv1.Gateway) {
+			gw.Spec.Listeners[0].Protocol = "example.com/custom"
+		})},
+		{name: "second Gateway keeps its check", second: true, change: update(func(gw *gatewayv1.Gateway) {
+			gw.Spec.Infrastructure.ParametersRef.Name = "other"
+		})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			objs := []client.Object{
+				&corev1alpha2.Proxy{ObjectMeta: metav1.ObjectMeta{Name: "proxy"}},
+				testGateway("gw", "proxy", gwapiv1.HTTPProtocolType),
+			}
+			if tc.second {
+				objs = append(objs, testGateway("gw2", "proxy", gwapiv1.HTTPProtocolType))
+			}
+			c := fake.NewClientBuilder().WithScheme(gatewayTestScheme(t)).WithObjects(objs...).Build()
+			hc := healthchecker.NewAggregatedHealthChecker()
+			r := NewGatewayReconciler(c, "proxy", hc)
+			reconcileGateway := func(name string) {
+				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
+				require.NoError(t, err)
+			}
+			reconcileGateway("gw")
+			require.True(t, hc.Registered(listenerCheckName("gw")))
+			if tc.second {
+				reconcileGateway("gw2")
+			}
+
+			gw := &gatewayv1.Gateway{}
+			require.NoError(t, c.Get(ctx, types.NamespacedName{Name: "gw"}, gw))
+			tc.change(t, c, gw)
+			reconcileGateway("gw")
+
+			require.Equal(t, tc.keep, hc.Registered(listenerCheckName("gw")))
+			require.Equal(t, tc.second, hc.Registered(listenerCheckName("gw2")))
+			ok, err := r.ReadyChecker().Check(ctx)
+			require.NoError(t, err)
+			require.True(t, ok)
 		})
 	}
 }

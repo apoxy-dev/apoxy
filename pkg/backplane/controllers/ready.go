@@ -79,8 +79,9 @@ func (r *GatewayReconciler) ReadyChecker() healthchecker.HealthChecker {
 	return &gatewayReadyChecker{r: r}
 }
 
-// Check implements healthchecker.HealthChecker. The reads fail until the cache
-// is synced, and then the replica is not ready.
+// Check implements healthchecker.HealthChecker. Before the manager starts, the
+// reads fail at once. After that they wait for the cache sync until the request
+// ends. The replica is not ready in both cases.
 func (c *gatewayReadyChecker) Check(ctx context.Context) (bool, error) {
 	err := c.r.Get(ctx, types.NamespacedName{Name: c.r.proxyName}, &corev1alpha2.Proxy{})
 	if errors.IsNotFound(err) {
