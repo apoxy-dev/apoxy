@@ -90,8 +90,10 @@ type snapshotCache struct {
 
 	mu               sync.Mutex
 	streamIDNodeInfo nodeInfoMap
-	nodeBackoffs     backoffMap
-	resources        *message.ProviderResources
+	// streamDone holds the channel that closes when the stream ends.
+	streamDone   map[int64]<-chan struct{}
+	nodeBackoffs backoffMap
+	resources    *message.ProviderResources
 }
 
 // NewSnapshotCache gives you a fresh SnapshotCache.
@@ -118,6 +120,7 @@ func NewSnapshotCache(ads bool, logger *slog.Logger, resources *message.Provider
 		lastHashes:    make(map[string]resourceHashes),
 
 		streamIDNodeInfo: make(nodeInfoMap),
+		streamDone:       make(map[int64]<-chan struct{}),
 		nodeBackoffs:     make(backoffMap),
 		resources:        resources,
 	}
@@ -316,15 +319,31 @@ func (s *snapshotCache) getNodeIDs(irKey string) []string {
 	return nodeIDs
 }
 
+// waitUnlocked waits for delay or until the stream ends. The caller holds mu.
+// mu is not locked during the wait, so that the other nodes get their updates.
+func (s *snapshotCache) waitUnlocked(streamID int64, delay time.Duration) {
+	done := s.streamDone[streamID]
+	s.mu.Unlock()
+	defer s.mu.Lock()
+
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-done:
+	}
+}
+
 // OnStreamOpen and the other OnStream* functions implement the callbacks for the
 // state-of-the-world stream types.
-func (s *snapshotCache) OnStreamOpen(_ context.Context, streamID int64, _ string) error {
+func (s *snapshotCache) OnStreamOpen(ctx context.Context, streamID int64, _ string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	log.Infof("Stream %d opened", streamID)
 
 	s.streamIDNodeInfo[streamID] = nil
+	s.streamDone[streamID] = ctx.Done()
 
 	return nil
 }
@@ -341,6 +360,7 @@ func (s *snapshotCache) OnStreamClosed(streamID int64, node *corev3.Node) {
 	log.Infof("Stream %d closed for node %s in cluster %s", streamID, node.Id, node.Cluster)
 
 	delete(s.streamIDNodeInfo, streamID)
+	delete(s.streamDone, streamID)
 }
 
 func (s *snapshotCache) OnStreamRequest(streamID int64, req *discoveryv3.DiscoveryRequest) error {
@@ -435,7 +455,7 @@ func (s *snapshotCache) OnStreamRequest(streamID int64, req *discoveryv3.Discove
 		s.nodeBackoffs[nodeID].lastAttempt = time.Now()
 		delay := s.nodeBackoffs[nodeID].backoff.Step()
 		log.Warnf("Backing off for retry after NACK for node %s for %s", nodeID, delay)
-		time.Sleep(delay)
+		s.waitUnlocked(streamID, delay)
 	}
 
 	log.Debugf("handling v3 xDS resource request, version_info %s, response_nonce %s, nodeID %s, node_version %s, resource_names %v, type_url %s, errorCode %d, errorMessage %s",
@@ -447,8 +467,9 @@ func (s *snapshotCache) OnStreamRequest(streamID int64, req *discoveryv3.Discove
 }
 
 func (s *snapshotCache) OnStreamResponse(_ context.Context, streamID int64, _ *discoveryv3.DiscoveryRequest, resp *discoveryv3.DiscoveryResponse) {
-	// No mutex lock required here because no writing to the cache.
+	s.mu.Lock()
 	node := s.streamIDNodeInfo[streamID]
+	s.mu.Unlock()
 	if node == nil {
 		log.Errorf("Tried to send a response to a node we haven't seen yet on stream %d", streamID)
 	} else {
@@ -461,12 +482,13 @@ func (s *snapshotCache) OnStreamResponse(_ context.Context, streamID int64, _ *d
 // OnDeltaStreamOpen and the other OnDeltaStream*/OnStreamDelta* functions implement
 // the callbacks for the incremental xDS versions.
 // Yes, the different ordering in the name is part of the go-control-plane interface.
-func (s *snapshotCache) OnDeltaStreamOpen(_ context.Context, streamID int64, _ string) error {
+func (s *snapshotCache) OnDeltaStreamOpen(ctx context.Context, streamID int64, _ string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	// Ensure that we're adding the streamID to the Node ID list.
 	s.streamIDNodeInfo[streamID] = nil
+	s.streamDone[streamID] = ctx.Done()
 
 	return nil
 }
@@ -483,6 +505,7 @@ func (s *snapshotCache) OnDeltaStreamClosed(streamID int64, node *corev3.Node) {
 	log.Infof("Stream %d closed for node %s in cluster %s", streamID, node.Id, node.Cluster)
 
 	delete(s.streamIDNodeInfo, streamID)
+	delete(s.streamDone, streamID)
 }
 
 func (s *snapshotCache) OnStreamDeltaRequest(streamID int64, req *discoveryv3.DeltaDiscoveryRequest) error {
@@ -577,7 +600,7 @@ func (s *snapshotCache) OnStreamDeltaRequest(streamID int64, req *discoveryv3.De
 		s.nodeBackoffs[nodeID].lastAttempt = time.Now()
 		delay := s.nodeBackoffs[nodeID].backoff.Step()
 		log.Warnf("Backing off for retry after NACK for node %s", nodeID)
-		time.Sleep(delay)
+		s.waitUnlocked(streamID, delay)
 	}
 	log.Debugf("handling v3 xDS resource request, response_nonce %s, nodeID %s, node_version %s, resource_names_subscribe %v, resource_names_unsubscribe %v, type_url %s, errorCode %d, errorMessage %s",
 		req.ResponseNonce,
@@ -590,8 +613,9 @@ func (s *snapshotCache) OnStreamDeltaRequest(streamID int64, req *discoveryv3.De
 }
 
 func (s *snapshotCache) OnStreamDeltaResponse(streamID int64, _ *discoveryv3.DeltaDiscoveryRequest, _ *discoveryv3.DeltaDiscoveryResponse) {
-	// No mutex lock required here because no writing to the cache.
+	s.mu.Lock()
 	node := s.streamIDNodeInfo[streamID]
+	s.mu.Unlock()
 	if node == nil {
 		log.Errorf("Tried to send a response to a node we haven't seen yet on stream %d", streamID)
 	} else {
