@@ -172,22 +172,80 @@ func TestWaitForAPIs(t *testing.T) {
 	}
 }
 
-func TestWaitForAPIsStopsWithContext(t *testing.T) {
-	resources := []resource.Object{&vpcv1alpha1.VPCNetwork{}}
-	srv := httptest.NewServer(&fakeAggregator{
-		start: time.Now(), resources: resources,
-		delay: map[schema.GroupVersion]time.Duration{vpcv1alpha1.SchemeGroupVersion: time.Hour},
-	})
-	defer srv.Close()
+// TestWaitForAPIsWithStalledServer uses a server that accepts a request and
+// never answers it.
+func TestWaitForAPIsWithStalledServer(t *testing.T) {
+	resources := []resource.Object{&vpcv1alpha1.VPCNetwork{}, &corev1alpha2.Proxy{}}
+	isGroupVersion := func(path string) bool { return strings.HasPrefix(path, "/apis/") }
+	// The first lookup of the mapper reads these two documents.
+	isMapperStart := func(path string) bool { return path == "/api" || path == "/apis" }
+	for _, tc := range []struct {
+		name    string
+		stalled func(path string) bool
+		timeout time.Duration
+		cancel  bool
+	}{
+		{name: "group version at the deadline", stalled: isGroupVersion, timeout: 500 * time.Millisecond},
+		{name: "group version on cancel", stalled: isGroupVersion, timeout: time.Hour, cancel: true},
+		{name: "mapper at the deadline", stalled: isMapperStart, timeout: 500 * time.Millisecond},
+		{name: "mapper on cancel", stalled: isMapperStart, timeout: time.Hour, cancel: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := newStalledServer(t, resources, tc.stalled)
+			cfg := &rest.Config{Host: srv.URL}
+			// This client has no timeout, as the client of the manager.
+			mapper, err := apiutil.NewDynamicRESTMapper(cfg, srv.Client())
+			require.NoError(t, err)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.cancel {
+				time.AfterFunc(500*time.Millisecond, cancel)
+			}
+			start := time.Now()
+			err = waitForAPIs(ctx, cfg, mapper, resources, tc.timeout)
+			require.Error(t, err)
+			for _, r := range resources {
+				require.ErrorContains(t, err, r.GetGroupVersionResource().GroupVersion().String())
+			}
+			require.Less(t, time.Since(start), 3*time.Second)
+		})
+	}
+}
+
+func TestRESTMapperProviderHasTimeout(t *testing.T) {
+	network := &vpcv1alpha1.VPCNetwork{}
+	srv := newStalledServer(t, []resource.Object{network}, func(string) bool { return true })
 	cfg := &rest.Config{Host: srv.URL}
-	mapper, err := apiutil.NewDynamicRESTMapper(cfg, srv.Client())
+	mapper, err := restMapperProvider(200*time.Millisecond)(cfg, srv.Client())
 	require.NoError(t, err)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
 	start := time.Now()
-	require.Error(t, waitForAPIs(ctx, cfg, mapper, resources, time.Hour))
+	_, err = mapper.ResourceFor(network.GetGroupVersionResource())
+	require.Error(t, err)
 	require.Less(t, time.Since(start), 5*time.Second)
+	require.Zero(t, cfg.Timeout, "the shared config changed")
+}
+
+// newStalledServer returns a fake aggregator that never answers the paths that
+// stalled selects.
+func newStalledServer(t *testing.T, resources []resource.Object, stalled func(path string) bool) *httptest.Server {
+	t.Helper()
+	aggregator := &fakeAggregator{start: time.Now(), resources: resources, aggregated: true}
+	stop := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if stalled(r.URL.Path) {
+			<-stop
+			return
+		}
+		aggregator.ServeHTTP(w, r)
+	}))
+	t.Cleanup(func() {
+		close(stop)
+		srv.Close()
+	})
+	return srv
 }
 
 // TestAPIServerIntegrationWaitForAPIs checks that the server makes every
@@ -199,9 +257,7 @@ func TestAPIServerIntegrationWaitForAPIs(t *testing.T) {
 	t.Cleanup(srv.cancel)
 
 	cfg := NewClientConfig(WithClientHost(srv.addr))
-	httpClient, err := rest.HTTPClientFor(cfg)
-	require.NoError(t, err)
-	mapper, err := apiutil.NewDynamicRESTMapper(cfg, httpClient)
+	mapper, err := restMapperProvider(apiCheckTimeout)(cfg, nil)
 	require.NoError(t, err)
 	require.NoError(t, waitForAPIs(context.Background(), cfg, mapper, resources, 10*time.Second))
 }

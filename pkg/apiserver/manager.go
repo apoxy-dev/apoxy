@@ -804,6 +804,7 @@ func (m *Manager) Start(
 		Scheme:         scheme,
 		LeaderElection: false,
 		WebhookServer:  webhook.NewServer(whSrvOpts),
+		MapperProvider: restMapperProvider(apiCheckTimeout),
 	})
 	if err != nil {
 		return fmt.Errorf("unable to start manager: %v", err)
