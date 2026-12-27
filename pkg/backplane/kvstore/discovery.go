@@ -1,19 +1,28 @@
 package kvstore
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	stdlog "log"
+	"net"
+	"net/netip"
+	"time"
 
-	"github.com/hashicorp/go-discover"
-	"github.com/hashicorp/go-discover/provider/k8s"
 	"github.com/mitchellh/mapstructure"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 
 	"github.com/apoxy-dev/apoxy/pkg/log"
 )
 
-type k8sProvider struct {
-	d discover.Discover
+// listPodsTimeout bounds one pod list, so that an API server that does not
+// answer cannot stop the join attempts.
+const listPodsTimeout = 5 * time.Second
 
+type k8sProvider struct {
 	namespace     string
 	labelSelector string
 }
@@ -28,15 +37,7 @@ func NewK8sServiceDiscovery(namespace, labelSelector string) map[string]interfac
 	}
 }
 
-func (p *k8sProvider) Initialize() error {
-	p.d = discover.Discover{
-		Providers: map[string]discover.Provider{
-			"k8s": &k8s.Provider{},
-		},
-	}
-	log.Infof("Initialized k8s provider")
-	return nil
-}
+func (p *k8sProvider) Initialize() error { return nil }
 
 func (p *k8sProvider) SetLogger(_ *stdlog.Logger) {}
 
@@ -72,34 +73,109 @@ func (p *k8sProvider) SetConfig(cfg map[string]interface{}) error {
 	return nil
 }
 
-func (p *k8sProvider) getArgs() string {
-	args := "provider=k8s"
-	if p.namespace != "" {
-		args += fmt.Sprintf(` namespace="%s"`, p.namespace)
-	}
-	if p.labelSelector != "" {
-		args += fmt.Sprintf(` label_selector="%s"`, p.labelSelector)
-	}
-	return args
-}
-
-type logWriter struct{}
-
-func (w *logWriter) Write(p []byte) (n int, err error) {
-	log.Infof(string(p))
-	return len(p), nil
-}
-
+// DiscoverPeers returns the addresses of the other pods to join. Olric calls it
+// for each join attempt, and forms a new cluster when all the attempts fail.
 func (p *k8sProvider) DiscoverPeers() ([]string, error) {
-	l := stdlog.New(&logWriter{}, "", 0)
-	peers, err := p.d.Addrs(p.getArgs(), l)
+	own, err := interfaceAddrs()
 	if err != nil {
 		return nil, err
 	}
-	if len(peers) == 0 {
-		return nil, fmt.Errorf("no peer found")
+	pods, err := p.listPods()
+	if err != nil {
+		return nil, err
 	}
+	peers := peerAddrs(pods, own)
+	if len(peers) == 0 {
+		return nil, errors.New("no peer found")
+	}
+	log.Infof("Found K/V peers: %v", peers)
 	return peers, nil
+}
+
+func (p *k8sProvider) listPods() ([]corev1.Pod, error) {
+	cfg, err := rest.InClusterConfig()
+	if err != nil {
+		return nil, fmt.Errorf("failed to load the in-cluster config: %w", err)
+	}
+	client, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create the Kubernetes client: %w", err)
+	}
+
+	namespace := p.namespace
+	if namespace == "" {
+		namespace = metav1.NamespaceDefault
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), listPodsTimeout)
+	defer cancel()
+	// Set no resource version: the API server then returns the newest state.
+	pods, err := client.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: p.labelSelector})
+	if err != nil {
+		return nil, fmt.Errorf("failed to list the K/V peer pods: %w", err)
+	}
+	return pods.Items, nil
+}
+
+// peerAddrs returns the IP addresses of the Ready pods, or of all the running
+// pods when none is Ready: pods that start together must find each other. A
+// terminating pod counts, because it stays a member until it exits.
+//
+// It ignores a pod with an own address. A join to the own pod always succeeds,
+// and olric then makes no more attempts.
+func peerAddrs(pods []corev1.Pod, own map[netip.Addr]bool) []string {
+	var ready, notReady []string
+	for i := range pods {
+		pod := &pods[i]
+		if pod.Status.Phase != corev1.PodRunning {
+			continue
+		}
+		addr, err := netip.ParseAddr(pod.Status.PodIP)
+		if err != nil || own[addr.Unmap()] {
+			continue
+		}
+		switch {
+		case isTrue(pod, corev1.PodReady):
+			ready = append(ready, pod.Status.PodIP)
+		case isTrue(pod, corev1.ContainersReady) && len(pod.Spec.ReadinessGates) == 0:
+			// The node is dead: the node controller sets only Ready to False.
+			// Each dial to this pod would wait for the full timeout.
+		default:
+			notReady = append(notReady, pod.Status.PodIP)
+		}
+	}
+	if len(ready) > 0 {
+		return ready
+	}
+	return notReady
+}
+
+func isTrue(pod *corev1.Pod, condition corev1.PodConditionType) bool {
+	for _, c := range pod.Status.Conditions {
+		if c.Type == condition {
+			return c.Status == corev1.ConditionTrue
+		}
+	}
+	return false
+}
+
+// interfaceAddrs returns the addresses of this network namespace. They identify
+// the own pod also with hostNetwork, where the hostname is not the pod name.
+func interfaceAddrs() (map[netip.Addr]bool, error) {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the interface addresses: %w", err)
+	}
+	own := make(map[netip.Addr]bool, len(addrs))
+	for _, a := range addrs {
+		ipNet, ok := a.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		if addr, ok := netip.AddrFromSlice(ipNet.IP); ok {
+			own[addr.Unmap()] = true
+		}
+	}
+	return own, nil
 }
 
 func (p *k8sProvider) Register() error   { return nil }
