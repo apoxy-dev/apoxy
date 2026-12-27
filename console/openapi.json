@@ -2941,6 +2941,20 @@
           }
         }
       },
+      "com.github.apoxy-dev.apoxy.api.core.v1alpha2.ListenerHTTP2": {
+        "description": "ListenerHTTP2 holds the HTTP/2 settings of one listener port.",
+        "type": "object",
+        "properties": {
+          "allowConnect": {
+            "description": "AllowConnect accepts extended CONNECT (RFC 8441), which carries a WebSocket upgrade over HTTP/2. Defaults to false.",
+            "type": "boolean"
+          },
+          "onInvalidMessage": {
+            "description": "OnInvalidMessage is the action for an invalid HTTP/2 message. Defaults to TerminateConnection. Use TerminateStream only on a port whose clients are trusted proxies.",
+            "type": "string"
+          }
+        }
+      },
       "com.github.apoxy-dev.apoxy.api.core.v1alpha2.LocalObjectReference": {
         "description": "LocalObjectReference identifies an API object.",
         "type": "object",
@@ -3102,6 +3116,25 @@
           }
         }
       },
+      "com.github.apoxy-dev.apoxy.api.core.v1alpha2.ProxyListener": {
+        "description": "ProxyListener holds the settings for the Gateway listeners on one port.",
+        "type": "object",
+        "required": [
+          "port"
+        ],
+        "properties": {
+          "http2": {
+            "description": "HTTP2 sets the HTTP/2 behavior for client connections on this port.",
+            "$ref": "#/components/schemas/com.github.apoxy-dev.apoxy.api.core.v1alpha2.ListenerHTTP2"
+          },
+          "port": {
+            "description": "Port is the port of the Gateway listener that these settings apply to.",
+            "type": "integer",
+            "format": "int32",
+            "default": 0
+          }
+        }
+      },
       "com.github.apoxy-dev.apoxy.api.core.v1alpha2.ProxyReplicaStatus": {
         "description": "ProxyReplicaStatus defines the status of a proxy replica. This is used to track the status of individual proxy replicas.",
         "type": "object",
@@ -3148,6 +3181,13 @@
           "envoy": {
             "description": "Envoy selects the Envoy binary that unmanaged replicas run. Not configurable for cloud proxies.",
             "$ref": "#/components/schemas/com.github.apoxy-dev.apoxy.api.core.v1alpha2.EnvoyConfig"
+          },
+          "listeners": {
+            "description": "Listeners holds settings for the listeners of the Gateways that refer to this Proxy. The port selects the Gateway listener. Each port can have one entry. A Gateway listener with no entry here uses the defaults.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/com.github.apoxy-dev.apoxy.api.core.v1alpha2.ProxyListener"
+            }
           },
           "provider": {
             "description": "Provider is the infrastructure provider where the proxy will be deployed. Defaults to \"cloud\" provider.",

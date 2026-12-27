@@ -160,6 +160,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		"github.com/apoxy-dev/apoxy/api/core/v1alpha2.EnvoyConfig":                         schema_apoxy_api_core_v1alpha2_EnvoyConfig(ref),
 		"github.com/apoxy-dev/apoxy/api/core/v1alpha2.EnvoyExit":                           schema_apoxy_api_core_v1alpha2_EnvoyExit(ref),
 		"github.com/apoxy-dev/apoxy/api/core/v1alpha2.GrafanaCredentials":                  schema_apoxy_api_core_v1alpha2_GrafanaCredentials(ref),
+		"github.com/apoxy-dev/apoxy/api/core/v1alpha2.ListenerHTTP2":                       schema_apoxy_api_core_v1alpha2_ListenerHTTP2(ref),
 		"github.com/apoxy-dev/apoxy/api/core/v1alpha2.LocalObjectReference":                schema_apoxy_api_core_v1alpha2_LocalObjectReference(ref),
 		"github.com/apoxy-dev/apoxy/api/core/v1alpha2.NameserverStatus":                    schema_apoxy_api_core_v1alpha2_NameserverStatus(ref),
 		"github.com/apoxy-dev/apoxy/api/core/v1alpha2.OpenTelemetrySink":                   schema_apoxy_api_core_v1alpha2_OpenTelemetrySink(ref),
@@ -167,6 +168,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		"github.com/apoxy-dev/apoxy/api/core/v1alpha2.ProxyAccessLogs":                     schema_apoxy_api_core_v1alpha2_ProxyAccessLogs(ref),
 		"github.com/apoxy-dev/apoxy/api/core/v1alpha2.ProxyContentLogs":                    schema_apoxy_api_core_v1alpha2_ProxyContentLogs(ref),
 		"github.com/apoxy-dev/apoxy/api/core/v1alpha2.ProxyList":                           schema_apoxy_api_core_v1alpha2_ProxyList(ref),
+		"github.com/apoxy-dev/apoxy/api/core/v1alpha2.ProxyListener":                       schema_apoxy_api_core_v1alpha2_ProxyListener(ref),
 		"github.com/apoxy-dev/apoxy/api/core/v1alpha2.ProxyReplicaStatus":                  schema_apoxy_api_core_v1alpha2_ProxyReplicaStatus(ref),
 		"github.com/apoxy-dev/apoxy/api/core/v1alpha2.ProxySpec":                           schema_apoxy_api_core_v1alpha2_ProxySpec(ref),
 		"github.com/apoxy-dev/apoxy/api/core/v1alpha2.ProxyStatus":                         schema_apoxy_api_core_v1alpha2_ProxyStatus(ref),
@@ -5975,6 +5977,33 @@ func schema_apoxy_api_core_v1alpha2_GrafanaCredentials(ref common.ReferenceCallb
 	}
 }
 
+func schema_apoxy_api_core_v1alpha2_ListenerHTTP2(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "ListenerHTTP2 holds the HTTP/2 settings of one listener port.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"allowConnect": {
+						SchemaProps: spec.SchemaProps{
+							Description: "AllowConnect accepts extended CONNECT (RFC 8441), which carries a WebSocket upgrade over HTTP/2. Defaults to false.",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+					"onInvalidMessage": {
+						SchemaProps: spec.SchemaProps{
+							Description: "OnInvalidMessage is the action for an invalid HTTP/2 message. Defaults to TerminateConnection. Use TerminateStream only on a port whose clients are trusted proxies.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
 func schema_apoxy_api_core_v1alpha2_LocalObjectReference(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -6262,6 +6291,36 @@ func schema_apoxy_api_core_v1alpha2_ProxyList(ref common.ReferenceCallback) comm
 	}
 }
 
+func schema_apoxy_api_core_v1alpha2_ProxyListener(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "ProxyListener holds the settings for the Gateway listeners on one port.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"port": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Port is the port of the Gateway listener that these settings apply to.",
+							Default:     0,
+							Type:        []string{"integer"},
+							Format:      "int32",
+						},
+					},
+					"http2": {
+						SchemaProps: spec.SchemaProps{
+							Description: "HTTP2 sets the HTTP/2 behavior for client connections on this port.",
+							Ref:         ref("github.com/apoxy-dev/apoxy/api/core/v1alpha2.ListenerHTTP2"),
+						},
+					},
+				},
+				Required: []string{"port"},
+			},
+		},
+		Dependencies: []string{
+			"github.com/apoxy-dev/apoxy/api/core/v1alpha2.ListenerHTTP2"},
+	}
+}
+
 func schema_apoxy_api_core_v1alpha2_ProxyReplicaStatus(ref common.ReferenceCallback) common.OpenAPIDefinition {
 	return common.OpenAPIDefinition{
 		Schema: spec.Schema{
@@ -6339,6 +6398,19 @@ func schema_apoxy_api_core_v1alpha2_ProxySpec(ref common.ReferenceCallback) comm
 							Format:      "",
 						},
 					},
+					"listeners": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Listeners holds settings for the listeners of the Gateways that refer to this Proxy. The port selects the Gateway listener. Each port can have one entry. A Gateway listener with no entry here uses the defaults.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Ref: ref("github.com/apoxy-dev/apoxy/api/core/v1alpha2.ProxyListener"),
+									},
+								},
+							},
+						},
+					},
 					"shutdown": {
 						SchemaProps: spec.SchemaProps{
 							Description: "Shutdown configuration for the proxy.",
@@ -6361,7 +6433,7 @@ func schema_apoxy_api_core_v1alpha2_ProxySpec(ref common.ReferenceCallback) comm
 			},
 		},
 		Dependencies: []string{
-			"github.com/apoxy-dev/apoxy/api/core/v1alpha2.EnvoyConfig", "github.com/apoxy-dev/apoxy/api/core/v1alpha2.ProxyTelementry", "github.com/apoxy-dev/apoxy/api/core/v1alpha2.ShutdownConfig"},
+			"github.com/apoxy-dev/apoxy/api/core/v1alpha2.EnvoyConfig", "github.com/apoxy-dev/apoxy/api/core/v1alpha2.ProxyListener", "github.com/apoxy-dev/apoxy/api/core/v1alpha2.ProxyTelementry", "github.com/apoxy-dev/apoxy/api/core/v1alpha2.ShutdownConfig"},
 	}
 }
 

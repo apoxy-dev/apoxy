@@ -1471,6 +1471,13 @@ export interface components {
              */
             instanceId: string;
         };
+        /** @description ListenerHTTP2 holds the HTTP/2 settings of one listener port. */
+        "com.github.apoxy-dev.apoxy.api.core.v1alpha2.ListenerHTTP2": {
+            /** @description AllowConnect accepts extended CONNECT (RFC 8441), which carries a WebSocket upgrade over HTTP/2. Defaults to false. */
+            allowConnect?: boolean;
+            /** @description OnInvalidMessage is the action for an invalid HTTP/2 message. Defaults to TerminateConnection. Use TerminateStream only on a port whose clients are trusted proxies. */
+            onInvalidMessage?: string;
+        };
         /** @description LocalObjectReference identifies an API object. */
         "com.github.apoxy-dev.apoxy.api.core.v1alpha2.LocalObjectReference": {
             /**
@@ -1552,6 +1559,17 @@ export interface components {
             /** @default {} */
             metadata: components["schemas"]["io.k8s.apimachinery.pkg.apis.meta.v1.ListMeta"];
         };
+        /** @description ProxyListener holds the settings for the Gateway listeners on one port. */
+        "com.github.apoxy-dev.apoxy.api.core.v1alpha2.ProxyListener": {
+            /** @description HTTP2 sets the HTTP/2 behavior for client connections on this port. */
+            http2?: components["schemas"]["com.github.apoxy-dev.apoxy.api.core.v1alpha2.ListenerHTTP2"];
+            /**
+             * Format: int32
+             * @description Port is the port of the Gateway listener that these settings apply to.
+             * @default 0
+             */
+            port: number;
+        };
         /** @description ProxyReplicaStatus defines the status of a proxy replica. This is used to track the status of individual proxy replicas. */
         "com.github.apoxy-dev.apoxy.api.core.v1alpha2.ProxyReplicaStatus": {
             /** @description Addresses is a list of addresses assigned to the replica. */
@@ -1577,6 +1595,8 @@ export interface components {
         "com.github.apoxy-dev.apoxy.api.core.v1alpha2.ProxySpec": {
             /** @description Envoy selects the Envoy binary that unmanaged replicas run. Not configurable for cloud proxies. */
             envoy?: components["schemas"]["com.github.apoxy-dev.apoxy.api.core.v1alpha2.EnvoyConfig"];
+            /** @description Listeners holds settings for the listeners of the Gateways that refer to this Proxy. The port selects the Gateway listener. Each port can have one entry. A Gateway listener with no entry here uses the defaults. */
+            listeners?: components["schemas"]["com.github.apoxy-dev.apoxy.api.core.v1alpha2.ProxyListener"][];
             /** @description Provider is the infrastructure provider where the proxy will be deployed. Defaults to "cloud" provider. */
             provider?: string;
             /** @description Shutdown configuration for the proxy. */

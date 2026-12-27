@@ -75,8 +75,8 @@ func http1ProtocolOptions(opts *ir.HTTP1Settings) *corev3.Http1ProtocolOptions {
 	return r
 }
 
-func http2ProtocolOptions() *corev3.Http2ProtocolOptions {
-	return &corev3.Http2ProtocolOptions{
+func http2ProtocolOptions(opts *ir.HTTP2Settings) *corev3.Http2ProtocolOptions {
+	out := &corev3.Http2ProtocolOptions{
 		MaxConcurrentStreams: &wrappers.UInt32Value{
 			Value: http2MaxConcurrentStreamsLimit,
 		},
@@ -87,6 +87,14 @@ func http2ProtocolOptions() *corev3.Http2ProtocolOptions {
 			Value: http2InitialConnectionWindowSize,
 		},
 	}
+	if opts == nil {
+		return out
+	}
+	out.AllowConnect = opts.AllowConnect
+	if opts.ResetStreamOnError != nil {
+		out.OverrideStreamErrorOnInvalidHttpMessage = wrapperspb.Bool(*opts.ResetStreamOnError)
+	}
+	return out
 }
 
 func xffNumTrustedHops(clientIPDetection *ir.ClientIPDetectionSettings) uint32 {
@@ -220,7 +228,7 @@ func (t *Translator) addXdsHTTPFilterChain(xdsListener *listenerv3.Listener, irL
 		ServerHeaderTransformation: hcmv3.HttpConnectionManager_PASS_THROUGH,
 		// Add HTTP2 protocol options
 		// Set it by default to also support HTTP1.1 to HTTP2 Upgrades
-		Http2ProtocolOptions: http2ProtocolOptions(),
+		Http2ProtocolOptions: http2ProtocolOptions(irListener.HTTP2),
 		// https://www.envoyproxy.io/docs/envoy/latest/configuration/http/http_conn_man/headers#x-forwarded-for
 		UseRemoteAddress:              &wrappers.BoolValue{Value: useRemoteAddress},
 		XffNumTrustedHops:             xffNumTrustedHops(irListener.ClientIPDetection),

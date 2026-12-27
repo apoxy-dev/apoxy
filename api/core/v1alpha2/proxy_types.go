@@ -9,6 +9,7 @@ import (
 	runtime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apiserver/pkg/registry/rest"
+	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/apoxy-dev/apoxy/api/resource"
 	"github.com/apoxy-dev/apoxy/api/resource/resourcestrategy"
@@ -51,6 +52,41 @@ type ShutdownConfig struct {
 	// Defaults to 30s.
 	// +optional
 	MinimumDrainTime *metav1.Duration `json:"minimumDrainTime,omitempty"`
+}
+
+// ProxyListener holds the settings for the Gateway listeners on one port.
+type ProxyListener struct {
+	// Port is the port of the Gateway listener that these settings apply to.
+	Port gwapiv1.PortNumber `json:"port"`
+
+	// HTTP2 sets the HTTP/2 behavior for client connections on this port.
+	// +optional
+	HTTP2 *ListenerHTTP2 `json:"http2,omitempty"`
+}
+
+// InvalidMessageAction selects what the proxy closes when a client sends an
+// invalid HTTP/2 message.
+type InvalidMessageAction string
+
+const (
+	// InvalidMessageTerminateConnection closes the connection and all its streams.
+	InvalidMessageTerminateConnection InvalidMessageAction = "TerminateConnection"
+	// InvalidMessageTerminateStream resets only the stream that has the invalid message.
+	InvalidMessageTerminateStream InvalidMessageAction = "TerminateStream"
+)
+
+// ListenerHTTP2 holds the HTTP/2 settings of one listener port.
+type ListenerHTTP2 struct {
+	// AllowConnect accepts extended CONNECT (RFC 8441), which carries a
+	// WebSocket upgrade over HTTP/2. Defaults to false.
+	// +optional
+	AllowConnect bool `json:"allowConnect,omitempty"`
+
+	// OnInvalidMessage is the action for an invalid HTTP/2 message.
+	// Defaults to TerminateConnection. Use TerminateStream only on a port whose
+	// clients are trusted proxies.
+	// +optional
+	OnInvalidMessage InvalidMessageAction `json:"onInvalidMessage,omitempty"`
 }
 
 type ProxyAccessLogs struct {
@@ -158,6 +194,12 @@ type ProxySpec struct {
 	// Provider is the infrastructure provider where the proxy will be deployed.
 	// Defaults to "cloud" provider.
 	Provider InfraProvider `json:"provider,omitempty"`
+
+	// Listeners holds settings for the listeners of the Gateways that refer to
+	// this Proxy. The port selects the Gateway listener. Each port can have one
+	// entry. A Gateway listener with no entry here uses the defaults.
+	// +optional
+	Listeners []ProxyListener `json:"listeners,omitempty"`
 
 	// Shutdown configuration for the proxy.
 	// +optional

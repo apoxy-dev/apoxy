@@ -1799,6 +1799,17 @@ export const RESOURCE_SCHEMAS: Record<string, JSONSchema> = {
         },
         "type": "object"
       },
+      "com.github.apoxy-dev.apoxy.api.core.v1alpha2.ListenerHTTP2": {
+        "properties": {
+          "allowConnect": {
+            "type": "boolean"
+          },
+          "onInvalidMessage": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "com.github.apoxy-dev.apoxy.api.core.v1alpha2.LocalObjectReference": {
         "properties": {
           "group": {
@@ -1864,10 +1875,30 @@ export const RESOURCE_SCHEMAS: Record<string, JSONSchema> = {
         ],
         "type": "object"
       },
+      "com.github.apoxy-dev.apoxy.api.core.v1alpha2.ProxyListener": {
+        "properties": {
+          "http2": {
+            "$ref": "com.github.apoxy-dev.apoxy.api.core.v1alpha2.ListenerHTTP2"
+          },
+          "port": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "port"
+        ],
+        "type": "object"
+      },
       "com.github.apoxy-dev.apoxy.api.core.v1alpha2.ProxySpec": {
         "properties": {
           "envoy": {
             "$ref": "com.github.apoxy-dev.apoxy.api.core.v1alpha2.EnvoyConfig"
+          },
+          "listeners": {
+            "items": {
+              "$ref": "com.github.apoxy-dev.apoxy.api.core.v1alpha2.ProxyListener"
+            },
+            "type": "array"
           },
           "provider": {
             "type": "string"

@@ -4,6 +4,7 @@ package gateway
 import (
 	"context"
 	"fmt"
+	"log/slog"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -292,7 +293,9 @@ func (r *GatewayReconciler) reconcileGateways(
 	}
 
 	for _, gw := range gws {
-		if gw.Spec.Infrastructure == nil || gw.Spec.Infrastructure.ParametersRef.Kind != "Proxy" {
+		if gw.Spec.Infrastructure == nil ||
+			gw.Spec.Infrastructure.ParametersRef == nil ||
+			gw.Spec.Infrastructure.ParametersRef.Kind != "Proxy" {
 			log.V(1).Info("Gateway does not have a Proxy reference", "name", gw.Name)
 			continue
 		}
@@ -300,7 +303,11 @@ func (r *GatewayReconciler) reconcileGateways(
 		// Check if the Proxy object actually exists.
 		var proxy corev1alpha2.Proxy
 		pn := types.NamespacedName{Name: gw.Spec.Infrastructure.ParametersRef.Name}
-		if err := r.Get(ctx, pn, &proxy); err != nil {
+		if err := r.Get(ctx, pn, &proxy); errors.IsNotFound(err) {
+			// The other Gateways must stay in the resources.
+			slog.Warn("Skipped a Gateway because its Proxy does not exist", "gateway", gw.Name, "proxy", pn.Name)
+			continue
+		} else if err != nil {
 			return fmt.Errorf("failed to get Proxy %s: %w", pn, err)
 		}
 		// Add the Proxy object to the resources if it doesn't already exist.

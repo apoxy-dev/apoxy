@@ -9,8 +9,10 @@ import (
 	"fmt"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
+	corev1alpha2 "github.com/apoxy-dev/apoxy/api/core/v1alpha2"
 	"github.com/apoxy-dev/apoxy/pkg/gateway/ir"
 	"github.com/apoxy-dev/apoxy/pkg/log"
 )
@@ -106,6 +108,7 @@ func (t *Translator) ProcessListeners(gateways []*GatewayContext, xdsIR XdsIRMap
 						EscapedSlashesAction: ir.UnescapeAndRedirect,
 					},
 					EdgeFunctionRevisions: resources.EdgeFunctionRevisions,
+					HTTP2:                 listenerHTTP2(gateway.Gateway, resources, listener.Port),
 				}
 				if listener.Hostname != nil {
 					irListener.Hostnames = append(irListener.Hostnames, string(*listener.Hostname))
@@ -130,4 +133,29 @@ func (t *Translator) ProcessListeners(gateways []*GatewayContext, xdsIR XdsIRMap
 			}
 		}
 	}
+}
+
+// listenerHTTP2 returns the HTTP/2 settings that the Proxy of the Gateway has
+// for the listener port. Nil selects the defaults.
+func listenerHTTP2(gw *gwapiv1.Gateway, res *Resources, port gwapiv1.PortNumber) *ir.HTTP2Settings {
+	if gw.Spec.Infrastructure == nil ||
+		gw.Spec.Infrastructure.ParametersRef == nil ||
+		gw.Spec.Infrastructure.ParametersRef.Kind != "Proxy" {
+		return nil
+	}
+	proxy, ok := res.GetProxy(gw.Spec.Infrastructure.ParametersRef.Name)
+	if !ok {
+		return nil
+	}
+	for _, l := range proxy.Spec.Listeners {
+		if l.Port != port || l.HTTP2 == nil {
+			continue
+		}
+		out := &ir.HTTP2Settings{AllowConnect: l.HTTP2.AllowConnect}
+		if l.HTTP2.OnInvalidMessage == corev1alpha2.InvalidMessageTerminateStream {
+			out.ResetStreamOnError = ptr.To(true)
+		}
+		return out
+	}
+	return nil
 }

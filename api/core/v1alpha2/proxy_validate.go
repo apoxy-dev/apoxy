@@ -7,7 +7,9 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	runtime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/apoxy-dev/apoxy/api/resource/resourcestrategy"
 )
@@ -49,6 +51,8 @@ func (r *Proxy) validate() field.ErrorList {
 				field.NewPath("spec", "shutdown", "minimumDrainTime"),
 				"minimumDrainTime must be less than or equal to drainTimeout"))
 	}
+
+	errs = append(errs, validateListeners(spec.Listeners, field.NewPath("spec", "listeners"))...)
 
 	// Telemetry settings are managed by CloudMonitoringIntegration for cloud proxies.
 	if isCloudProvider(spec.Provider) && spec.Telemetry != nil {
@@ -93,6 +97,33 @@ func (r *Proxy) validate() field.ErrorList {
 		}
 	}
 
+	return errs
+}
+
+func validateListeners(listeners []ProxyListener, path *field.Path) field.ErrorList {
+	errs := field.ErrorList{}
+	ports := map[gwapiv1.PortNumber]bool{}
+	for i, l := range listeners {
+		for _, msg := range validation.IsValidPortNum(int(l.Port)) {
+			errs = append(errs, field.Invalid(path.Index(i).Child("port"), l.Port, msg))
+		}
+		if ports[l.Port] {
+			errs = append(errs, field.Duplicate(path.Index(i).Child("port"), l.Port))
+		}
+		ports[l.Port] = true
+		if l.HTTP2 == nil {
+			continue
+		}
+		switch l.HTTP2.OnInvalidMessage {
+		case "", InvalidMessageTerminateConnection, InvalidMessageTerminateStream:
+		default:
+			errs = append(errs, field.NotSupported(
+				path.Index(i).Child("http2", "onInvalidMessage"),
+				l.HTTP2.OnInvalidMessage,
+				[]InvalidMessageAction{InvalidMessageTerminateConnection, InvalidMessageTerminateStream},
+			))
+		}
+	}
 	return errs
 }
 

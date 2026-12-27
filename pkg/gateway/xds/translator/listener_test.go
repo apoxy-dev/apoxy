@@ -5,9 +5,16 @@ package translator
 import (
 	"testing"
 
+	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	listenerv3 "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
 	hcmv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
+	"github.com/envoyproxy/go-control-plane/pkg/resource/v3"
 	"github.com/envoyproxy/go-control-plane/pkg/wellknown"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/prototext"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/wrapperspb"
+	"k8s.io/utils/ptr"
 	gwapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/apoxy-dev/apoxy/pkg/gateway/gatewayapi"
@@ -93,6 +100,50 @@ func TestHCMStatPrefix(t *testing.T) {
 			if got := mgr.GetRds().GetRouteConfigName(); got != irName {
 				t.Errorf("route config name = %q, want %q", got, irName)
 			}
+		})
+	}
+}
+
+// TestTranslateListenerHTTP2 checks that each option changes only its own field
+// of the HTTP/2 options.
+func TestTranslateListenerHTTP2(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		http2           *ir.HTTP2Settings
+		wantConnect     bool
+		wantStreamError *wrapperspb.BoolValue
+	}{
+		{name: "not set"},
+		{name: "empty", http2: &ir.HTTP2Settings{}},
+		{name: "allow connect", http2: &ir.HTTP2Settings{AllowConnect: true}, wantConnect: true},
+		{
+			name:            "reset stream",
+			http2:           &ir.HTTP2Settings{ResetStreamOnError: ptr.To(true)},
+			wantStreamError: wrapperspb.Bool(true),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tCtx, err := (&Translator{}).Translate(&ir.Xds{HTTP: []*ir.HTTPListener{{
+				Name:      "gw/http",
+				Address:   "0.0.0.0",
+				Port:      10443,
+				Hostnames: []string{"*"},
+				HTTP2:     tc.http2,
+			}}})
+			require.NoError(t, err)
+
+			// Each option must keep the limits that listeners without options have.
+			want := &corev3.Http2ProtocolOptions{
+				MaxConcurrentStreams:                    wrapperspb.UInt32(100),
+				InitialStreamWindowSize:                 wrapperspb.UInt32(256 * 1024),
+				InitialConnectionWindowSize:             wrapperspb.UInt32(1024 * 1024),
+				AllowConnect:                            tc.wantConnect,
+				OverrideStreamErrorOnInvalidHttpMessage: tc.wantStreamError,
+			}
+			listeners := tCtx.XdsResources[resource.ListenerType]
+			require.Len(t, listeners, 1)
+			got := hcmOf(t, listeners[0].(*listenerv3.Listener)).GetHttp2ProtocolOptions()
+			require.True(t, proto.Equal(want, got), "got: %s", prototext.Format(got))
 		})
 	}
 }

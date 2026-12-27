@@ -313,3 +313,61 @@ func TestValidate_Envoy(t *testing.T) {
 		})
 	}
 }
+
+func TestValidate_Listeners(t *testing.T) {
+	tests := []struct {
+		name      string
+		listeners []ProxyListener
+		wantType  field.ErrorType
+		wantField string
+	}{
+		{name: "no listeners"},
+		{name: "no http2 settings", listeners: []ProxyListener{{Port: 443}}},
+		{name: "action not set", listeners: []ProxyListener{{Port: 443, HTTP2: &ListenerHTTP2{AllowConnect: true}}}},
+		{name: "terminate connection", listeners: []ProxyListener{{Port: 443, HTTP2: &ListenerHTTP2{OnInvalidMessage: "TerminateConnection"}}}},
+		{name: "terminate stream", listeners: []ProxyListener{{Port: 443, HTTP2: &ListenerHTTP2{OnInvalidMessage: "TerminateStream"}}}},
+		{name: "different ports", listeners: []ProxyListener{{Port: 80, HTTP2: &ListenerHTTP2{}}, {Port: 443, HTTP2: &ListenerHTTP2{}}}},
+		{
+			name: "unknown action",
+			listeners: []ProxyListener{
+				{Port: 80},
+				{Port: 443, HTTP2: &ListenerHTTP2{OnInvalidMessage: "terminateStream"}},
+			},
+			wantType:  field.ErrorTypeNotSupported,
+			wantField: "spec.listeners[1].http2.onInvalidMessage",
+		},
+		{
+			name:      "port below the range",
+			listeners: []ProxyListener{{Port: 0}},
+			wantType:  field.ErrorTypeInvalid,
+			wantField: "spec.listeners[0].port",
+		},
+		{
+			name:      "port above the range",
+			listeners: []ProxyListener{{Port: 65536, HTTP2: &ListenerHTTP2{}}},
+			wantType:  field.ErrorTypeInvalid,
+			wantField: "spec.listeners[0].port",
+		},
+		{
+			name:      "same port in two entries",
+			listeners: []ProxyListener{{Port: 443, HTTP2: &ListenerHTTP2{}}, {Port: 443}},
+			wantType:  field.ErrorTypeDuplicate,
+			wantField: "spec.listeners[1].port",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := defaultedProxy(InfraProviderUnmanaged, nil)
+			p.Spec.Listeners = tt.listeners
+			errs := p.Validate(context.Background())
+			if tt.wantField == "" {
+				require.Empty(t, errs)
+				return
+			}
+			require.Len(t, errs, 1)
+			assert.Equal(t, tt.wantType, errs[0].Type)
+			assert.Equal(t, tt.wantField, errs[0].Field)
+		})
+	}
+}
