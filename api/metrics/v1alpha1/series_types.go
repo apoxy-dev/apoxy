@@ -48,6 +48,12 @@ type MetricSeriesSet struct {
 
 var _ runtime.Object = &MetricSeriesSet{}
 
+// OpenAPIModelName keeps MetricSeriesSet from using the schema name of
+// the embedded TypeMeta.
+func (MetricSeriesSet) OpenAPIModelName() string {
+	return "com.github.apoxy-dev.apoxy.api.metrics.v1alpha1.MetricSeriesSet"
+}
+
 // MetricSeries is one labeled line. A read with no groupBy returns exactly one
 // series with empty labels.
 type MetricSeries struct {

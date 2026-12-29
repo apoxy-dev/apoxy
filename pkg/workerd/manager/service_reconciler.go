@@ -22,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -486,7 +487,11 @@ func (r *ServiceReconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manag
 	r.scheme = mgr.GetScheme()
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("compute-service-minting").
-		WithOptions(controller.Options{MaxConcurrentReconciles: mintingConcurrency}).
+		WithOptions(controller.Options{
+			MaxConcurrentReconciles: mintingConcurrency,
+			// Without this, the manager can take 30 s to stop. https://github.com/kubernetes-sigs/controller-runtime/issues/3538
+			UsePriorityQueue: ptr.To(false),
+		}).
 		For(&computev1alpha1.Service{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		// Minted revisions are immutable, so an update to one tells the minter
 		// nothing — and reconciling on it would re-resolve the Service's tag,

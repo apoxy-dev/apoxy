@@ -18,7 +18,6 @@ import (
 
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
-	"k8s.io/apiserver/pkg/endpoints/openapi"
 	"k8s.io/kube-openapi/pkg/common"
 	"k8s.io/kube-openapi/pkg/validation/spec"
 
@@ -33,6 +32,7 @@ import (
 	gatewayv1 "github.com/apoxy-dev/apoxy/api/gateway/v1"
 	gatewayv1alpha2 "github.com/apoxy-dev/apoxy/api/gateway/v1alpha2"
 	policyv1alpha1 "github.com/apoxy-dev/apoxy/api/policy/v1alpha1"
+	"github.com/apoxy-dev/apoxy/pkg/apiserver/server/start"
 )
 
 // buildScheme registers apoxy's own API types so the namer derives the same
@@ -63,7 +63,7 @@ func main() {
 	version := flag.String("version", "v0", "OpenAPI info.version")
 	flag.Parse()
 
-	namer := openapi.NewDefinitionNamer(buildScheme())
+	namer := start.NewDefinitionNamer(buildScheme())
 
 	// The ref callback and the schema map keys both run through namer, so every
 	// generated $ref ("#/components/schemas/<name>") resolves to a real key.

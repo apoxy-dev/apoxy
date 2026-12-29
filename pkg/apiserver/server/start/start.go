@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 
 	serverapiserver "github.com/apoxy-dev/apoxy/pkg/apiserver/server/apiserver"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -17,6 +18,8 @@ import (
 	"k8s.io/apiserver/pkg/storage/storagebackend"
 	netutils "k8s.io/utils/net"
 	openapicommon "k8s.io/kube-openapi/pkg/common"
+	openapiutil "k8s.io/kube-openapi/pkg/util"
+	"k8s.io/kube-openapi/pkg/validation/spec"
 )
 
 type RecommendedConfigFn func(*genericapiserver.RecommendedConfig) *genericapiserver.RecommendedConfig
@@ -77,13 +80,41 @@ func (o *ApoxyServerOptions) ApplyRecommendedConfigFns(in *genericapiserver.Reco
 	return in
 }
 
+// DefinitionNamer uses dotted names so the API server can match each schema
+// to its group, version, and kind. Server-side apply needs this match to
+// find the schema. OpenAPI escapes "/" as "~1" in references. Server-side
+// apply does not decode "~1".
+type DefinitionNamer struct {
+	*openapi.DefinitionNamer
+}
+
+func NewDefinitionNamer(scheme *runtime.Scheme) DefinitionNamer {
+	return DefinitionNamer{openapi.NewDefinitionNamer(scheme)}
+}
+
+// GetDefinitionName preserves dotted names because ToRESTFriendlyName
+// would turn io.k8s.api.core.v1.Pod into Pod.v1.core.api.k8s.io.
+func (n DefinitionNamer) GetDefinitionName(name string) (string, spec.Extensions) {
+	if strings.Contains(name, "/") {
+		name = openapiutil.ToRESTFriendlyName(name)
+	}
+	return n.DefinitionNamer.GetDefinitionName(name)
+}
+
 func SetOpenAPIDefinitionFn(scheme *runtime.Scheme, name, version string, defs openapicommon.GetOpenAPIDefinitions) RecommendedConfigFn {
 	return func(config *genericapiserver.RecommendedConfig) *genericapiserver.RecommendedConfig {
-		config.OpenAPIV3Config = genericapiserver.DefaultOpenAPIV3Config(defs, openapi.NewDefinitionNamer(scheme))
+		namer := NewDefinitionNamer(scheme)
+		config.OpenAPIV3Config = genericapiserver.DefaultOpenAPIV3Config(defs, namer.DefinitionNamer)
+		config.OpenAPIV3Config.GetDefinitionName = namer.GetDefinitionName
+		config.OpenAPIV3Config.Definitions = defs(func(name string) spec.Ref {
+			name, _ = namer.GetDefinitionName(name)
+			return spec.MustCreateRef("#/components/schemas/" + openapicommon.EscapeJsonPointer(name))
+		})
 		config.OpenAPIV3Config.Info.Title = name
 		config.OpenAPIV3Config.Info.Version = version
 
-		config.OpenAPIConfig = genericapiserver.DefaultOpenAPIConfig(defs, openapi.NewDefinitionNamer(scheme))
+		config.OpenAPIConfig = genericapiserver.DefaultOpenAPIConfig(defs, namer.DefinitionNamer)
+		config.OpenAPIConfig.GetDefinitionName = namer.GetDefinitionName
 		config.OpenAPIConfig.Info.Title = name
 		config.OpenAPIConfig.Info.Version = version
 		return config

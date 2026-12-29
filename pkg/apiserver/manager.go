@@ -538,10 +538,9 @@ func WithResourceStoragePrefix(obj resource.Object, prefix string) Option {
 	}
 }
 
-// WithOpenAPIDefinitions sets a custom OpenAPI definitions function.
-// If not provided, the default apoxy OpenAPI definitions will be used.
-// This is useful when registering custom resources that need their own
-// OpenAPI schema definitions.
+// WithOpenAPIDefinitions replaces all default schemas. Generate the full
+// set with the same Kubernetes packages you use to build the server.
+// The server cannot start if it cannot find a required schema by name.
 func WithOpenAPIDefinitions(getter common.GetOpenAPIDefinitions) Option {
 	return func(o *options) {
 		o.openAPIDefinitions = getter

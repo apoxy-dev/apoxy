@@ -7,7 +7,10 @@ set -o pipefail
 ROOT_DIR="$(git rev-parse --show-toplevel)"
 
 # Configurable variables
-CODEGEN_VERSION=v0.32.1 # Should match the k8s.io/apimachinery version in go.mod
+CODEGEN_VERSION=v0.35.4 # Match client-go in go.mod so the informers compile.
+# The kube-openapi version in go.mod adds defaults to some list items
+# and map values even when the API types specify none.
+OPENAPI_GEN_VERSION=v0.0.0-20261124193638-7c5f465a2be7
 BOILERPLATE_FILE="${ROOT_DIR}/codegen/boilerplate.go.txt"
 
 echo "Generating deepcopy helpers..."
@@ -131,8 +134,7 @@ go run "k8s.io/code-generator/cmd/informer-gen@${CODEGEN_VERSION}" \
 
 echo "Generating OpenAPI schema..."
 
-# Sadly no published tags.
-go run "k8s.io/kube-openapi/cmd/openapi-gen@master" \
+go run "k8s.io/kube-openapi/cmd/openapi-gen@${OPENAPI_GEN_VERSION}" \
   --go-header-file "${BOILERPLATE_FILE}" \
   --output-dir "api/generated" \
   --output-pkg "generated" \

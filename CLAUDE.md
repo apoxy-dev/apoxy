@@ -135,7 +135,7 @@ This generates:
 - **Listers and Informers** - For controller-runtime in `client/listers/` and `client/informers/`
 - **OpenAPI schemas** - In `api/generated/zz_generated.openapi.go`
 
-The script uses `k8s.io/code-generator` (v0.30.1) and must match the `k8s.io/apimachinery` version in `go.mod`.
+The script uses `k8s.io/code-generator` (v0.35.4) and must match the `k8s.io/apimachinery` version in `go.mod`.
 
 ## Key Subsystems
 
