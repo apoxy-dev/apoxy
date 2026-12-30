@@ -21,7 +21,6 @@ import (
 	"github.com/anatol/vmtest"
 	scp "github.com/bramvdbogaerde/go-scp"
 	"github.com/kdomanski/iso9660"
-	"github.com/klauspost/cpuid/v2"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -60,9 +59,9 @@ func RunTestInVM(t *testing.T, opts ...Option) bool {
 		o(options)
 	}
 
-	// Check if we are running in a VM
-	// FIXME: cpuid.CPU.VM() is not working with MacOS HVF, so using env variable instead.
-	if cpuid.CPU.VM() || os.Getenv("VMGUEST") != "" {
+	// The test command in the VM sets VMGUEST. Do not ask the CPU: a CI runner
+	// can be a VM too, and the test would then run on the runner.
+	if os.Getenv("VMGUEST") != "" {
 		// We are the child running in the VM, nothing we need to do.
 		return true
 	}

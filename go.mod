@@ -60,7 +60,7 @@ require (
 	github.com/jedib0t/go-pretty/v6 v6.6.8
 	github.com/k3s-io/kine v0.14.11
 	github.com/kdomanski/iso9660 v0.4.0
-	github.com/klauspost/cpuid/v2 v2.2.10
+	github.com/klauspost/cpuid/v2 v2.2.10 // indirect
 	github.com/mattn/go-runewidth v0.0.16
 	github.com/mattn/go-sqlite3 v1.14.42
 	github.com/metal-stack/go-ipam v1.14.12
