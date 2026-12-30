@@ -4,6 +4,8 @@ on:
     types: [opened, synchronize, reopened]
     branches:
       - main # Only for PRs targeting main branch.
+  # Pull requests are off in this repository, so start this by hand on a branch.
+  workflow_dispatch:
 env:
   # Last known good edge-runtime tag from GAR. Update when releasing new edge-runtime.
   EDGE_RUNTIME_TAG: "80d07c9"
