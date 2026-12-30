@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseLLMChangelog(t *testing.T) {
@@ -45,9 +46,9 @@ Body content.
 			wantOk:   true,
 		},
 		{
-			name:    "missing sentinels",
-			input:   "Just some text with no sentinels at all.",
-			wantOk:  false,
+			name:   "missing sentinels",
+			input:  "Just some text with no sentinels at all.",
+			wantOk: false,
 		},
 		{
 			name: "sentinels in wrong order",
@@ -405,4 +406,27 @@ func itoa(n int) string {
 		digits = append([]byte{'-'}, digits...)
 	}
 	return string(digits)
+}
+
+func TestPreviousFinalTag(t *testing.T) {
+	day := func(d int) time.Time { return time.Date(2026, 12, d, 0, 0, 0, 0, time.UTC) }
+	rels := []ghRelease{
+		{TagName: "v0.24.3-rc00", PublishedAt: day(20), Prerelease: true},
+		{TagName: "v0.24.3", PublishedAt: day(22)},
+		{TagName: "v0.24.2", PublishedAt: day(10)},
+		{TagName: "v0.24.3-rc01", PublishedAt: day(21), Prerelease: true},
+	}
+	cases := []struct{ tag, want string }{
+		{tag: "v0.24.3", want: "v0.24.2"},
+		{tag: "v0.24.3-rc01", want: "v0.24.2"},
+		{tag: "v0.24.2", want: ""},
+		{tag: "v0.1.0", want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.tag, func(t *testing.T) {
+			if got := previousFinalTag(rels, tc.tag); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
 }

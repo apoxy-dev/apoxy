@@ -33,6 +33,7 @@ type ghRelease struct {
 	Body        string    `json:"body"`
 	PublishedAt time.Time `json:"published_at"`
 	TagName     string    `json:"tag_name"`
+	Prerelease  bool      `json:"prerelease"`
 }
 
 // PublishApoxyCloudChangelog appends a new release entry to apoxy-cloud's
@@ -243,7 +244,7 @@ func fetchGitHubRelease(ctx context.Context, repo, tag, token string) (*ghReleas
 	return &rel, nil
 }
 
-// previousGitHubTag returns the tag of the release published immediately
+// previousGitHubTag returns the tag of the final release published immediately
 // before `tag`, or "" if `tag` is the oldest known release.
 func previousGitHubTag(ctx context.Context, repo, tag, token string) (string, error) {
 	var rels []ghRelease
@@ -251,15 +252,21 @@ func previousGitHubTag(ctx context.Context, repo, tag, token string) (string, er
 	if err := githubGET(ctx, url, token, &rels); err != nil {
 		return "", err
 	}
+	return previousFinalTag(rels, tag), nil
+}
+
+func previousFinalTag(rels []ghRelease, tag string) string {
 	sort.Slice(rels, func(i, j int) bool {
 		return rels[i].PublishedAt.After(rels[j].PublishedAt)
 	})
-	for i, r := range rels {
-		if r.TagName == tag && i+1 < len(rels) {
-			return rels[i+1].TagName, nil
+	found := false
+	for _, r := range rels {
+		if found && !r.Prerelease {
+			return r.TagName
 		}
+		found = found || r.TagName == tag
 	}
-	return "", nil
+	return ""
 }
 
 // --- LLM prompt + parser -----------------------------------------------------

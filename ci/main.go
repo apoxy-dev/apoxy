@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -248,7 +249,28 @@ func (m *ApoxyCli) BuildCLIRelease(
 		WithEntrypoint([]string{"/bin/apoxy"})
 }
 
+// rcTag matches a release candidate tag, for example v0.24.3-rc00.
+var rcTag = regexp.MustCompile(`-rc[0-9]+$`)
+
+// githubReleaseArgs returns the command that makes the GitHub release. A
+// release candidate is a pre-release, so that install.sh, "apoxy upgrade" and
+// the latest release do not select it.
+func githubReleaseArgs(tag, notes string) []string {
+	args := []string{
+		"gh", "release", "create",
+		tag,
+		"--notes", notes,
+		"--title", tag,
+		"--repo", "github.com/apoxy-dev/apoxy",
+	}
+	if rcTag.MatchString(tag) {
+		args = append(args, "--prerelease")
+	}
+	return args
+}
+
 // GenerateReleaseNotes uses an LLM to generate release notes from git commits.
+// The notes start at the last final release: release candidate tags are skipped.
 func (m *ApoxyCli) GenerateReleaseNotes(
 	ctx context.Context,
 	src *dagger.Directory,
@@ -260,7 +282,7 @@ func (m *ApoxyCli) GenerateReleaseNotes(
 		WithWorkdir("/src")
 
 	previousTag, err := gitCtr.
-		WithExec([]string{"git", "describe", "--tags", "--abbrev=0", newTag + "^"}).
+		WithExec([]string{"git", "describe", "--tags", "--abbrev=0", "--exclude", "*-rc[0-9]*", newTag + "^"}).
 		Stdout(ctx)
 	if err != nil {
 		return "", fmt.Errorf("failed to find the tag before %s: %w", newTag, err)
@@ -399,14 +421,6 @@ func (m *ApoxyCli) PublishGithubRelease(
 	cliCtrMacosAmd64 := m.BuildCLI(ctx, src, "darwin/amd64", tag, sha)
 	cliCtrMacosArm64 := m.BuildCLI(ctx, src, "darwin/arm64", tag, sha)
 
-	releaseCmd := []string{
-		"gh", "release", "create",
-		tag,
-		"--notes", releaseNotes,
-		"--title", tag,
-		"--repo", "github.com/apoxy-dev/apoxy",
-	}
-
 	darwinAmd64Binary := cliCtrMacosAmd64.File("/apoxy")
 	darwinArm64Binary := cliCtrMacosArm64.File("/apoxy")
 	if appleP12 != nil && appleP12Password != nil && appleNotaryKey != nil {
@@ -442,7 +456,7 @@ func (m *ApoxyCli) PublishGithubRelease(
 		// names in checksums.txt have no leading slash, which is what the
 		// upgrade-cli parser expects.
 		WithExec([]string{"sh", "-c", "cd / && sha256sum apoxy_*.tar.gz > /checksums.txt && cat /checksums.txt"}).
-		WithExec(releaseCmd).
+		WithExec(githubReleaseArgs(tag, releaseNotes)).
 		WithExec(append([]string{
 			"gh", "release", "upload", tag,
 			"--clobber", "--repo", "github.com/apoxy-dev/apoxy",

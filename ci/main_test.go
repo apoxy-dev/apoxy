@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestParseReleaseNotes(t *testing.T) {
 	cases := []struct {
@@ -38,6 +41,27 @@ func TestParseReleaseNotes(t *testing.T) {
 			}
 			if got != tc.want {
 				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestGithubReleaseArgsPrerelease(t *testing.T) {
+	cases := []struct {
+		tag  string
+		want bool
+	}{
+		{tag: "v0.24.3", want: false},
+		{tag: "v0.24.3-rc00", want: true},
+		{tag: "v0.24.3-rc12", want: true},
+		{tag: "v0.24.3-rc", want: false},
+		{tag: "v0.24.3-src1", want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.tag, func(t *testing.T) {
+			got := slices.Contains(githubReleaseArgs(tc.tag, "notes"), "--prerelease")
+			if got != tc.want {
+				t.Fatalf("--prerelease = %v, want %v", got, tc.want)
 			}
 		})
 	}

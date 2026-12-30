@@ -72,7 +72,8 @@ jobs:
 
   publish-apoxy-cloud-changelog:
     needs: publish-github-release
-    if: ${{ !cancelled() && ((github.event_name == 'push' && needs.publish-github-release.result == 'success') || (github.event_name == 'workflow_dispatch' && inputs.target == 'apoxy-cloud-changelog')) }}
+    # A release candidate (for example v0.24.3-rc00) gets no changelog entry.
+    if: ${{ !cancelled() && !contains(inputs.tag || github.ref_name, '-rc') && ((github.event_name == 'push' && needs.publish-github-release.result == 'success') || (github.event_name == 'workflow_dispatch' && inputs.target == 'apoxy-cloud-changelog')) }}
     runs-on: blacksmith-4vcpu-ubuntu-2204
     env:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
@@ -106,7 +107,8 @@ jobs:
 
   publish-homebrew-formula:
     needs: publish-github-release
-    if: ${{ always() && ((github.event_name == 'workflow_dispatch' && inputs.target == 'homebrew-formula') || (github.event_name == 'push' && needs.publish-github-release.result == 'success')) }}
+    # A release candidate must not replace the final version in Homebrew.
+    if: ${{ always() && !contains(inputs.tag || github.ref_name, '-rc') && ((github.event_name == 'workflow_dispatch' && inputs.target == 'homebrew-formula') || (github.event_name == 'push' && needs.publish-github-release.result == 'success')) }}
     runs-on: blacksmith-4vcpu-ubuntu-2204
     env:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
