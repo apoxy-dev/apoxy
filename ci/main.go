@@ -1393,6 +1393,8 @@ func (m *ApoxyCli) LintHelmChart(
 ) (string, error) {
 	render := dag.Container().
 		From("cgr.dev/chainguard/helm:latest-dev").
+		// The image runs as a user that cannot write to /out.
+		WithUser("root").
 		WithDirectory("/src", src).
 		WithWorkdir("/src").
 		WithExec([]string{"sh", "-c", strings.Join([]string{

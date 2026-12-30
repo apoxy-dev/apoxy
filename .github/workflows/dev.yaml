@@ -10,6 +10,21 @@ env:
   # Last known good edge-runtime tag from GAR. Update when releasing new edge-runtime.
   EDGE_RUNTIME_TAG: "80d07c9"
 jobs:
+  test:
+    runs-on: blacksmith-16vcpu-ubuntu-2204
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ">=1.21.5"
+      - uses: ./.github/actions/setup-dagger
+      - name: Run the tests
+        env:
+          SHUTUP: 1
+        timeout-minutes: 15
+        run: dagger call -v test --src=.
+
   build-all:
     runs-on: blacksmith-16vcpu-ubuntu-2204
     steps:
@@ -25,7 +40,6 @@ jobs:
           SHUTUP: 1
         timeout-minutes: 15
         run: |
-          dagger call -v test --src=.
           dagger call -v build-cli --src=.
           # Make sure we can build for Darwin as well.
           dagger call -v build-cli --src=. --platform=darwin/arm64
