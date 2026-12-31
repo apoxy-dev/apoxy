@@ -11,10 +11,10 @@ func TestParseLLMChangelog(t *testing.T) {
 		input    string
 		wantDesc string
 		wantBody string
-		wantOk   bool
+		wantErr  string
 	}{
 		{
-			name: "happy path",
+			name: "complete reply",
 			input: `===DESC===
 Adds cert management to k8s subcommands and improves local dev workflows.
 
@@ -26,10 +26,26 @@ This release adds certificate management capabilities.
 - **Cert mgmt** ([abc1234](https://github.com/apoxy-dev/apoxy/commit/abc1234))
 
 **Full Changelog**: [v0.19.3...v0.20.0](https://github.com/apoxy-dev/apoxy/compare/v0.19.3...v0.20.0)
+
+===END===
 `,
 			wantDesc: "Adds cert management to k8s subcommands and improves local dev workflows.",
 			wantBody: "This release adds certificate management capabilities.\n\n## Features\n\n- **Cert mgmt** ([abc1234](https://github.com/apoxy-dev/apoxy/commit/abc1234))\n\n**Full Changelog**: [v0.19.3...v0.20.0](https://github.com/apoxy-dev/apoxy/compare/v0.19.3...v0.20.0)",
-			wantOk:   true,
+		},
+		{
+			name:    "cut reply",
+			input:   "===DESC===\nDesc.\n\n===BODY===\nSummary.\n\n## Features\n\n- **Cert mg",
+			wantErr: "reply was cut or has no end marker",
+		},
+		{
+			name:    "text after the end marker",
+			input:   "===DESC===\nDesc.\n\n===BODY===\nBody.\n===END===\nMore text.",
+			wantErr: "reply was cut or has no end marker",
+		},
+		{
+			name:    "end marker two times",
+			input:   "===DESC===\nDesc.\n\n===BODY===\nBody.\n===END===\nMore text.\n===END===",
+			wantErr: "reply was cut or has no end marker",
 		},
 		{
 			name: "desc with chatty trailing line is trimmed",
@@ -39,15 +55,15 @@ This second line should be discarded.
 
 ===BODY===
 Body content.
+===END===
 `,
 			wantDesc: "Real description on one line.",
 			wantBody: "Body content.",
-			wantOk:   true,
 		},
 		{
 			name:    "missing sentinels",
-			input:   "Just some text with no sentinels at all.",
-			wantOk:  false,
+			input:   "Just some text with no sentinels at all.\n===END===",
+			wantErr: "reply has no ===DESC=== and ===BODY=== sections",
 		},
 		{
 			name: "sentinels in wrong order",
@@ -55,8 +71,9 @@ Body content.
 Body comes first.
 ===DESC===
 Desc comes second.
+===END===
 `,
-			wantOk: false,
+			wantErr: "reply has no ===DESC=== and ===BODY=== sections",
 		},
 		{
 			name: "empty body section",
@@ -64,18 +81,22 @@ Desc comes second.
 Desc only.
 
 ===BODY===
+===END===
 `,
-			wantOk: false,
+			wantErr: "reply has an empty",
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			desc, body, ok := parseLLMChangelog(tc.input)
-			if ok != tc.wantOk {
-				t.Fatalf("ok = %v, want %v (desc=%q body=%q)", ok, tc.wantOk, desc, body)
-			}
-			if !tc.wantOk {
+			desc, body, err := parseLLMChangelog(tc.input)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tc.wantErr)
+				}
 				return
+			}
+			if err != nil {
+				t.Fatal(err)
 			}
 			if desc != tc.wantDesc {
 				t.Errorf("desc = %q, want %q", desc, tc.wantDesc)

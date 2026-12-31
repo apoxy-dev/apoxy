@@ -24,7 +24,7 @@ const (
 	indexFile        = "index.mdx"
 	archiveFile      = "archive.mdx"
 	maxIndexEntries  = 10
-	changelogModel   = "claude-sonnet-4-6"
+	changelogModel   = "claude-sonnet-5-6"
 )
 
 // ghRelease mirrors the subset of the GitHub /releases/tags response we
@@ -82,9 +82,9 @@ func (m *ApoxyCli) PublishApoxyCloudChangelog(
 	if err != nil {
 		return "", fmt.Errorf("llm reformat: %w", err)
 	}
-	desc, body, ok := parseLLMChangelog(llmReply)
-	if !ok {
-		return "", fmt.Errorf("changelog reply for %s has no ===DESC=== and ===BODY=== sections", tag)
+	desc, body, err := parseLLMChangelog(llmReply)
+	if err != nil {
+		return "", fmt.Errorf("parse changelog reply for %s: %w", tag, err)
 	}
 	if desc == "" {
 		desc = "Released " + rel.PublishedAt.UTC().Format("Jan 2, 2006") + "."
@@ -268,14 +268,14 @@ func buildChangelogPrompt(tag, prevTag, rawNotes string) string {
 	full := ""
 	if prevTag != "" {
 		full = fmt.Sprintf(
-			"\n\nEnd the body with this exact line (no surrounding blank lines beyond a single one above it):\n"+
+			"\n\nMake this exact line the last line of the body, with a single blank line above it:\n"+
 				"**Full Changelog**: [%s...%s](https://github.com/%s/compare/%s...%s)",
 			prevTag, tag, apoxyRepo, prevTag, tag,
 		)
 	}
 	return fmt.Sprintf(`You are rewriting GitHub release notes for tag %s into a docs2 MDX changelog page.
 
-Output EXACTLY two sections separated by the literal sentinel lines "===DESC===" and "===BODY===". No other text.
+Output EXACTLY two sections that start with the literal sentinel lines "===DESC===" and "===BODY===", then the literal end line "`+replyEndMarker+`". No other text.
 
 ===DESC===
 <One sentence, plain text, no markdown, no leading "This release", no trailing
@@ -304,6 +304,10 @@ in changelog bodies.
 Do NOT emit YAML front-matter, h1 headings, or commentary before/after the
 sections.>%s
 
+After the last line of the body, end the reply with this exact line, one time
+only, and write nothing after it:
+`+replyEndMarker+`
+
 Raw GitHub release notes for %s follow between the BEGIN/END markers. Use them
 as the source of truth for content; reshape into the structure above:
 
@@ -313,17 +317,31 @@ END RAW NOTES
 `, tag, apoxyRepo, apoxyRepo, apoxyRepo, full, tag, rawNotes)
 }
 
-// parseLLMChangelog extracts the description and body sections from the
-// model reply. Returns ok=false if the sentinels are missing.
-func parseLLMChangelog(reply string) (desc, body string, ok bool) {
+// Dagger can return a partial reply without an error at the token limit.
+// Both parsers use this marker to detect an incomplete reply.
+const replyEndMarker = "===END==="
+
+func cutEndMarker(reply string) (string, error) {
+	text, ok := strings.CutSuffix(strings.TrimSpace(reply), "\n"+replyEndMarker)
+	if !ok || strings.Contains(text, replyEndMarker) {
+		return "", fmt.Errorf("reply was cut or has no end marker: want one %s, as the last line", replyEndMarker)
+	}
+	return text, nil
+}
+
+func parseLLMChangelog(reply string) (desc, body string, err error) {
 	const (
 		descSep = "===DESC==="
 		bodySep = "===BODY==="
 	)
+	reply, err = cutEndMarker(reply)
+	if err != nil {
+		return "", "", err
+	}
 	di := strings.Index(reply, descSep)
 	bi := strings.Index(reply, bodySep)
 	if di < 0 || bi < 0 || bi < di {
-		return "", "", false
+		return "", "", fmt.Errorf("reply has no %s and %s sections", descSep, bodySep)
 	}
 	desc = strings.TrimSpace(reply[di+len(descSep) : bi])
 	body = strings.TrimSpace(reply[bi+len(bodySep):])
@@ -333,9 +351,9 @@ func parseLLMChangelog(reply string) (desc, body string, ok bool) {
 		desc = strings.TrimSpace(desc[:nl])
 	}
 	if desc == "" || body == "" {
-		return "", "", false
+		return "", "", fmt.Errorf("reply has an empty %s or %s section", descSep, bodySep)
 	}
-	return desc, body, true
+	return desc, body, nil
 }
 
 // --- Order computation -------------------------------------------------------

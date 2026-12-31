@@ -288,6 +288,7 @@ Instructions:
 - For grouped items with multiple commits, list all links: ([hash1](url1), [hash2](url2))
 - Extract commit hashes from the beginning of each commit line
 - Focus on user-facing changes, skip minor refactors
+- End the reply with the line `+replyEndMarker+` on its own, one time only. Write nothing after it.
 - Previous version: %s
 
 Commits:
@@ -312,7 +313,11 @@ func parseReleaseNotes(reply string) (string, error) {
 	if i < 0 {
 		return "", fmt.Errorf("release notes reply has no %s line", releaseNotesSep)
 	}
-	notes := strings.TrimSpace(reply[i+len(releaseNotesSep):])
+	notes, err := cutEndMarker(reply[i:])
+	if err != nil {
+		return "", fmt.Errorf("release notes: %w", err)
+	}
+	notes = strings.TrimSpace(strings.TrimPrefix(notes, releaseNotesSep))
 	if notes == "" {
 		return "", fmt.Errorf("release notes reply is empty after %s", releaseNotesSep)
 	}
