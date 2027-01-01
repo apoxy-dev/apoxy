@@ -132,7 +132,6 @@ type Binding struct {
 	rxq    *engine.RxQueue
 	opens  openLimit // The opens of admit for packets from another address than their peer.
 	recv   *keys.Receiver
-	send   *keys.Sender
 	seed   maphash.Seed
 	quic   breaker // Breaker of the QUIC data path.
 	onTrip func(*Peer, Trip)
@@ -234,10 +233,6 @@ func New(cfg Config) (*Binding, error) {
 	if err != nil {
 		return nil, err
 	}
-	send, err := keys.NewSender(cfg.MTU)
-	if err != nil {
-		return nil, err
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	b := &Binding{
 		tr:     cfg.Transport,
@@ -248,7 +243,6 @@ func New(cfg Config) (*Binding, error) {
 		table:  table,
 		rxq:    table.Queue(0),
 		recv:   recv,
-		send:   send,
 		seed:   maphash.MakeSeed(),
 		onTrip: cfg.OnTrip,
 		ctx:    ctx,
@@ -369,12 +363,12 @@ func (b *Binding) Tick(now time.Time) ([]Update, []Head, error) {
 	b.heads.sweep(now)
 	heads := b.heads.takeFresh()
 	ups, err := b.recv.Tick(now)
-	b.send.Expire(now)
 	b.load.advance(now, &b.stats.txLanes)
 	b.mu.Lock()
 	b.countKeys()
 	var opened []*Peer
 	for _, p := range b.peers {
+		p.send.Expire(now)
 		p.updateLanes()
 		if _, ok := p.br.expire(now); ok {
 			opened = append(opened, p)

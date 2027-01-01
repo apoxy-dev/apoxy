@@ -89,8 +89,8 @@ message KeysRequest {
 
 // KeysResponse is the answer of the sender.
 message KeysResponse {
-  // SPIs that the sender refuses because it holds them from another
-  // receiver. The receiver offers other SPIs for them.
+  // SPIs that the sender already holds and refuses.
+  // The receiver offers new SPIs in their place.
   repeated uint32 refused_spis = 1;
 }
 

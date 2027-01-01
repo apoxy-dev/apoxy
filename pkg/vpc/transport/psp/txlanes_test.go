@@ -24,9 +24,7 @@ import (
 // that sends nothing, so that each lane has its own packet count.
 func laneBinding(t testing.TB) *Binding {
 	t.Helper()
-	send, err := keys.NewSender(DefaultMTU)
-	require.NoError(t, err)
-	b := &Binding{mtu: DefaultMTU, send: send, seed: maphash.MakeSeed()}
+	b := &Binding{mtu: DefaultMTU, seed: maphash.MakeSeed()}
 	for i := 1; i < keys.MaxLanes; i++ {
 		b.laneConns[i].Store(new(net.UDPConn))
 	}
@@ -48,7 +46,8 @@ func lanePeer(t testing.TB, b *Binding, id byte, n int) *Peer {
 		l = &Link{b: b}
 		b.only.Store(l)
 	}
-	p := &Peer{b: b, l: l, tx: b.send.NewPeer()}
+	p, err := b.newPeer(l)
+	require.NoError(t, err)
 	p.sockets.Store(keys.MaxLanes)
 	p.SetAddr(netip.MustParseAddrPort("192.0.2.1:443"))
 	for lane := range n {

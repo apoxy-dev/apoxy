@@ -57,7 +57,10 @@ func (b *Binding) AddDirect(addr netip.AddrPort) (*Peer, error) {
 	if !addr.IsValid() {
 		return nil, fmt.Errorf("psp: invalid direct peer address %v", addr)
 	}
-	p := &Peer{b: b, tx: b.send.NewPeer(), rxSPIs: map[uint32]struct{}{}}
+	p, err := b.newPeer(nil)
+	if err != nil {
+		return nil, err
+	}
 	p.SetLaneSockets(1)
 	// The check reads the newest sources, so that SetDirect applies to the SAs that exist.
 	sources := func(a netip.Addr) bool { return p.srcs.Load().has(a) }

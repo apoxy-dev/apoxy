@@ -143,7 +143,10 @@ func (l *Link) AddRelay(addr netip.AddrPort) (*Peer, error) {
 	if !addr.IsValid() {
 		return nil, fmt.Errorf("psp: invalid relay address %v", addr)
 	}
-	p := &Peer{b: b, l: l, tx: b.send.NewPeer(), rxSPIs: map[uint32]struct{}{}}
+	p, err := b.newPeer(l)
+	if err != nil {
+		return nil, err
+	}
 	p.sockets.Store(keys.MaxLanes)
 	rx, err := b.recv.NewPeer(keys.PeerConfig{VNI: b.vni, MTU: b.mtu, Lanes: 1, Sources: l.routed})
 	if err != nil {

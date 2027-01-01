@@ -21,6 +21,7 @@ type Peer struct {
 	b     *Binding
 	l     *Link // Nil for a direct peer.
 	rx    *keys.Peer
+	send  *keys.Sender
 	tx    *keys.TxPeer
 	addr  atomic.Pointer[netip.AddrPort]
 	lanes atomic.Int32 // Highest lane with a transmit SA, plus one.
@@ -41,6 +42,16 @@ type Peer struct {
 	routes  []netip.Prefix
 	removed bool
 	rxSPIs  map[uint32]struct{} // Receive SAs. RxReport removes the deleted ones.
+}
+
+// newPeer gives each peer its own sender because two receivers can choose the same SPI.
+// A sender refuses an SPI it already has, even when the keys differ.
+func (b *Binding) newPeer(l *Link) (*Peer, error) {
+	send, err := keys.NewSender(b.mtu)
+	if err != nil {
+		return nil, err
+	}
+	return &Peer{b: b, l: l, send: send, tx: send.NewPeer(), rxSPIs: map[uint32]struct{}{}}, nil
 }
 
 // SetAddr changes the address that packets to the peer go to.
@@ -160,8 +171,8 @@ func (p *Peer) Limit() int64 { return p.br.limit() }
 // session closes. The SAs stay until they expire. Offer starts rekeys again.
 func (p *Peer) StopRekeys() { p.rx.Close() }
 
-// Apply applies a key change from the peer, received at now, to the transmit
-// SAs. It returns the SPIs that it refuses because another peer gave them.
+// Apply applies a key change from the peer, received at now, to the transmit SAs.
+// It refuses and returns the SPIs already in use for this peer.
 func (p *Peer) Apply(req keys.Request, now time.Time) ([]uint32, error) {
 	p.b.mu.Lock()
 	defer p.b.mu.Unlock()

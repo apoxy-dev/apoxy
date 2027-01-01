@@ -593,8 +593,8 @@ type KeysResponse struct {
 	sizeCache     protoimpl.SizeCache
 	unknownFields protoimpl.UnknownFields
 
-	// SPIs that the sender refuses because it holds them from another
-	// receiver. The receiver offers other SPIs for them.
+	// SPIs that the sender already holds and refuses.
+	// The receiver offers new SPIs in their place.
 	RefusedSpis []uint32 `protobuf:"varint,1,rep,packed,name=refused_spis,json=refusedSpis,proto3" json:"refused_spis,omitempty"`
 }
 
