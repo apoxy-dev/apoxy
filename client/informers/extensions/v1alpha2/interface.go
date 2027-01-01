@@ -24,13 +24,13 @@ import (
 // Interface provides access to all the informers in this group version.
 type Interface interface {
 	// DirectResponses returns a DirectResponseInformer.
-	DirectResponses() DirectResponseInformer
+	DirectResponses() TypedDirectResponseInformer
 	// EdgeFunctions returns a EdgeFunctionInformer.
-	EdgeFunctions() EdgeFunctionInformer
+	EdgeFunctions() TypedEdgeFunctionInformer
 	// EdgeFunctionRevisions returns a EdgeFunctionRevisionInformer.
-	EdgeFunctionRevisions() EdgeFunctionRevisionInformer
+	EdgeFunctionRevisions() TypedEdgeFunctionRevisionInformer
 	// HTTPRouteFilters returns a HTTPRouteFilterInformer.
-	HTTPRouteFilters() HTTPRouteFilterInformer
+	HTTPRouteFilters() TypedHTTPRouteFilterInformer
 }
 
 type version struct {
@@ -44,22 +44,22 @@ func New(f internalinterfaces.SharedInformerFactory, namespace string, tweakList
 	return &version{factory: f, namespace: namespace, tweakListOptions: tweakListOptions}
 }
 
-// DirectResponses returns a DirectResponseInformer.
-func (v *version) DirectResponses() DirectResponseInformer {
+// DirectResponses returns a TypedDirectResponseInformer.
+func (v *version) DirectResponses() TypedDirectResponseInformer {
 	return &directResponseInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
-// EdgeFunctions returns a EdgeFunctionInformer.
-func (v *version) EdgeFunctions() EdgeFunctionInformer {
+// EdgeFunctions returns a TypedEdgeFunctionInformer.
+func (v *version) EdgeFunctions() TypedEdgeFunctionInformer {
 	return &edgeFunctionInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
-// EdgeFunctionRevisions returns a EdgeFunctionRevisionInformer.
-func (v *version) EdgeFunctionRevisions() EdgeFunctionRevisionInformer {
+// EdgeFunctionRevisions returns a TypedEdgeFunctionRevisionInformer.
+func (v *version) EdgeFunctionRevisions() TypedEdgeFunctionRevisionInformer {
 	return &edgeFunctionRevisionInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
-// HTTPRouteFilters returns a HTTPRouteFilterInformer.
-func (v *version) HTTPRouteFilters() HTTPRouteFilterInformer {
+// HTTPRouteFilters returns a TypedHTTPRouteFilterInformer.
+func (v *version) HTTPRouteFilters() TypedHTTPRouteFilterInformer {
 	return &hTTPRouteFilterInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }

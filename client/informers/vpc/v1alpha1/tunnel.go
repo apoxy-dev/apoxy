@@ -27,16 +27,45 @@ import (
 	versioned "github.com/apoxy-dev/apoxy/client/versioned"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	runtime "k8s.io/apimachinery/pkg/runtime"
+	schema "k8s.io/apimachinery/pkg/runtime/schema"
 	watch "k8s.io/apimachinery/pkg/watch"
 	cache "k8s.io/client-go/tools/cache"
 )
 
 // TunnelInformer provides access to a shared informer and lister for
-// Tunnels.
+// Tunnels. Prefer using the type-safe variant (see [TypedTunnelInformer]).
 type TunnelInformer interface {
 	Informer() cache.SharedIndexInformer
 	Lister() vpcv1alpha1.TunnelLister
 }
+
+// TypedTunnelInformer provides access to a shared informer and lister for
+// Tunnels, including the type-safe TypedInformer variant.
+// It is a superset of TunnelInformer.
+type TypedTunnelInformer interface {
+	Informer() cache.SharedIndexInformer
+	TypedInformer() TunnelIndexInformer
+	Lister() vpcv1alpha1.TunnelLister
+}
+
+// TunnelIndexInformer is a wrapper around the underlying [cache.SharedIndexInformer]
+// with type-safe variants of several methods.
+type TunnelIndexInformer cache.TypedSharedIndexInformer[*apivpcv1alpha1.Tunnel]
+
+// TunnelHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerFuncs] for Tunnel.
+type TunnelHandlerFuncs = cache.TypedResourceEventHandlerFuncs[*apivpcv1alpha1.Tunnel]
+
+// TunnelDetailedHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerDetailedFuncs] for Tunnel.
+type TunnelDetailedHandlerFuncs = cache.TypedResourceEventHandlerDetailedFuncs[*apivpcv1alpha1.Tunnel]
+
+// TunnelFilteringHandler is a specialization of [cache.TypedFilteringResourceEventHandler] for Tunnel.
+type TunnelFilteringHandler = cache.TypedFilteringResourceEventHandler[*apivpcv1alpha1.Tunnel]
+
+// TunnelIndexers is a specialization of [cache.TypedIndexers] for Tunnel.
+type TunnelIndexers = cache.TypedIndexers[*apivpcv1alpha1.Tunnel]
+
+// DeletedTunnel is a specialization of [cache.DeletedObject] for Tunnel.
+type DeletedTunnel = cache.DeletedObject[*apivpcv1alpha1.Tunnel]
 
 type tunnelInformer struct {
 	factory          internalinterfaces.SharedInformerFactory
@@ -46,55 +75,132 @@ type tunnelInformer struct {
 // NewTunnelInformer constructs a new informer for Tunnel type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedTunnelInformer]).
 func NewTunnelInformer(client versioned.Interface, resyncPeriod time.Duration, indexers cache.Indexers) cache.SharedIndexInformer {
-	return NewFilteredTunnelInformer(client, resyncPeriod, indexers, nil)
+	return NewTunnelInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers})
+}
+
+// NewTypedTunnelInformer constructs a new informer for Tunnel type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedTunnelInformer(client versioned.Interface, resyncPeriod time.Duration, indexers TunnelIndexers) TunnelIndexInformer {
+	return NewTypedTunnelInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers)})
 }
 
 // NewFilteredTunnelInformer constructs a new informer for Tunnel type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedFilteredTunnelInformer]).
 func NewFilteredTunnelInformer(client versioned.Interface, resyncPeriod time.Duration, indexers cache.Indexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) cache.SharedIndexInformer {
-	return cache.NewSharedIndexInformer(
+	return NewTypedTunnelInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers, TweakListOptions: tweakListOptions})
+}
+
+// NewTypedFilteredTunnelInformer constructs a new informer for Tunnel type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedFilteredTunnelInformer(client versioned.Interface, resyncPeriod time.Duration, indexers TunnelIndexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) TunnelIndexInformer {
+	return NewTypedTunnelInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers), TweakListOptions: tweakListOptions})
+}
+
+// NewTunnelInformerWithOptions constructs a new informer for Tunnel type with additional options.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedTunnelInformerWithOptions]).
+func NewTunnelInformerWithOptions(client versioned.Interface, options internalinterfaces.InformerOptions) cache.SharedIndexInformer {
+	return NewTypedTunnelInformerWithOptions(client, options)
+}
+
+// NewTypedTunnelInformerWithOptions constructs a new informer for Tunnel type with additional options.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedTunnelInformerWithOptions(client versioned.Interface, options internalinterfaces.InformerOptions) TunnelIndexInformer {
+	gvr := schema.GroupVersionResource{Group: "vpc.apoxy.dev", Version: "v1alpha1", Resource: "tunnels"}
+	identifier := options.InformerName.WithResource(gvr)
+	tweakListOptions := options.TweakListOptions
+	return cache.NewTypedSharedIndexInformer[*apivpcv1alpha1.Tunnel](cache.NewSharedIndexInformerWithOptions(
 		cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
-			ListFunc: func(options v1.ListOptions) (runtime.Object, error) {
+			ListFunc: func(opts v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.VpcV1alpha1().Tunnels().List(context.Background(), options)
+				return client.VpcV1alpha1().Tunnels().List(context.Background(), opts)
 			},
-			WatchFunc: func(options v1.ListOptions) (watch.Interface, error) {
+			WatchFunc: func(opts v1.ListOptions) (watch.Interface, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.VpcV1alpha1().Tunnels().Watch(context.Background(), options)
+				return client.VpcV1alpha1().Tunnels().Watch(context.Background(), opts)
 			},
-			ListWithContextFunc: func(ctx context.Context, options v1.ListOptions) (runtime.Object, error) {
+			ListWithContextFunc: func(ctx context.Context, opts v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.VpcV1alpha1().Tunnels().List(ctx, options)
+				return client.VpcV1alpha1().Tunnels().List(ctx, opts)
 			},
-			WatchFuncWithContext: func(ctx context.Context, options v1.ListOptions) (watch.Interface, error) {
+			WatchFuncWithContext: func(ctx context.Context, opts v1.ListOptions) (watch.Interface, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.VpcV1alpha1().Tunnels().Watch(ctx, options)
+				return client.VpcV1alpha1().Tunnels().Watch(ctx, opts)
 			},
 		}, client),
 		&apivpcv1alpha1.Tunnel{},
-		resyncPeriod,
-		indexers,
-	)
+		cache.SharedIndexInformerOptions{
+			ResyncPeriod: options.ResyncPeriod,
+			Indexers:     options.Indexers,
+			Identifier:   identifier,
+		},
+	))
 }
 
 func (f *tunnelInformer) defaultInformer(client versioned.Interface, resyncPeriod time.Duration) cache.SharedIndexInformer {
-	return NewFilteredTunnelInformer(client, resyncPeriod, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, f.tweakListOptions)
+	return NewTypedTunnelInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, InformerName: f.factory.InformerName(), TweakListOptions: f.tweakListOptions})
 }
 
 func (f *tunnelInformer) Informer() cache.SharedIndexInformer {
-	return f.factory.InformerFor(&apivpcv1alpha1.Tunnel{}, f.defaultInformer)
+	return f.TypedInformer()
+}
+
+func (f *tunnelInformer) TypedInformer() TunnelIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apivpcv1alpha1.Tunnel](f.factory.InformerFor(&apivpcv1alpha1.Tunnel{}, f.defaultInformer))
 }
 
 func (f *tunnelInformer) Lister() vpcv1alpha1.TunnelLister {
 	return vpcv1alpha1.NewTunnelLister(f.Informer().GetIndexer())
+}
+
+// ToTypedTunnelInformer converts an untyped informer into a TypedTunnelInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *Tunnel. If that is not the case, calling type-safe methods of the returned
+// TypedTunnelInformer leads to runtime panics. A safer alternative is to pass
+// around a TypedTunnelInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToTypedTunnelInformer(informer TunnelInformer) TypedTunnelInformer {
+	if informer, ok := informer.(TypedTunnelInformer); ok {
+		return informer
+	}
+	return &tunnelTypedInformerAdapter{informer}
+}
+
+type tunnelTypedInformerAdapter struct {
+	TunnelInformer
+}
+
+func (a *tunnelTypedInformerAdapter) TypedInformer() TunnelIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apivpcv1alpha1.Tunnel](a.Informer())
+}
+
+// ToTunnelIndexInformer converts an untyped informer into a TunnelIndexInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *Tunnel. If that is not the case, calling type-safe methods of the returned
+// TunnelIndexInformer leads to runtime panics. A safer alternative is to pass
+// around a TunnelIndexInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToTunnelIndexInformer(informer cache.SharedIndexInformer) TunnelIndexInformer {
+	if informer, ok := informer.(TunnelIndexInformer); ok {
+		return informer
+	}
+	return cache.NewTypedSharedIndexInformer[*apivpcv1alpha1.Tunnel](informer)
 }

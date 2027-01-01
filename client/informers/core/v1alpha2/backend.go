@@ -27,16 +27,45 @@ import (
 	versioned "github.com/apoxy-dev/apoxy/client/versioned"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	runtime "k8s.io/apimachinery/pkg/runtime"
+	schema "k8s.io/apimachinery/pkg/runtime/schema"
 	watch "k8s.io/apimachinery/pkg/watch"
 	cache "k8s.io/client-go/tools/cache"
 )
 
 // BackendInformer provides access to a shared informer and lister for
-// Backends.
+// Backends. Prefer using the type-safe variant (see [TypedBackendInformer]).
 type BackendInformer interface {
 	Informer() cache.SharedIndexInformer
 	Lister() corev1alpha2.BackendLister
 }
+
+// TypedBackendInformer provides access to a shared informer and lister for
+// Backends, including the type-safe TypedInformer variant.
+// It is a superset of BackendInformer.
+type TypedBackendInformer interface {
+	Informer() cache.SharedIndexInformer
+	TypedInformer() BackendIndexInformer
+	Lister() corev1alpha2.BackendLister
+}
+
+// BackendIndexInformer is a wrapper around the underlying [cache.SharedIndexInformer]
+// with type-safe variants of several methods.
+type BackendIndexInformer cache.TypedSharedIndexInformer[*apicorev1alpha2.Backend]
+
+// BackendHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerFuncs] for Backend.
+type BackendHandlerFuncs = cache.TypedResourceEventHandlerFuncs[*apicorev1alpha2.Backend]
+
+// BackendDetailedHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerDetailedFuncs] for Backend.
+type BackendDetailedHandlerFuncs = cache.TypedResourceEventHandlerDetailedFuncs[*apicorev1alpha2.Backend]
+
+// BackendFilteringHandler is a specialization of [cache.TypedFilteringResourceEventHandler] for Backend.
+type BackendFilteringHandler = cache.TypedFilteringResourceEventHandler[*apicorev1alpha2.Backend]
+
+// BackendIndexers is a specialization of [cache.TypedIndexers] for Backend.
+type BackendIndexers = cache.TypedIndexers[*apicorev1alpha2.Backend]
+
+// DeletedBackend is a specialization of [cache.DeletedObject] for Backend.
+type DeletedBackend = cache.DeletedObject[*apicorev1alpha2.Backend]
 
 type backendInformer struct {
 	factory          internalinterfaces.SharedInformerFactory
@@ -46,55 +75,132 @@ type backendInformer struct {
 // NewBackendInformer constructs a new informer for Backend type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedBackendInformer]).
 func NewBackendInformer(client versioned.Interface, resyncPeriod time.Duration, indexers cache.Indexers) cache.SharedIndexInformer {
-	return NewFilteredBackendInformer(client, resyncPeriod, indexers, nil)
+	return NewBackendInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers})
+}
+
+// NewTypedBackendInformer constructs a new informer for Backend type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedBackendInformer(client versioned.Interface, resyncPeriod time.Duration, indexers BackendIndexers) BackendIndexInformer {
+	return NewTypedBackendInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers)})
 }
 
 // NewFilteredBackendInformer constructs a new informer for Backend type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedFilteredBackendInformer]).
 func NewFilteredBackendInformer(client versioned.Interface, resyncPeriod time.Duration, indexers cache.Indexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) cache.SharedIndexInformer {
-	return cache.NewSharedIndexInformer(
+	return NewTypedBackendInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers, TweakListOptions: tweakListOptions})
+}
+
+// NewTypedFilteredBackendInformer constructs a new informer for Backend type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedFilteredBackendInformer(client versioned.Interface, resyncPeriod time.Duration, indexers BackendIndexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) BackendIndexInformer {
+	return NewTypedBackendInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers), TweakListOptions: tweakListOptions})
+}
+
+// NewBackendInformerWithOptions constructs a new informer for Backend type with additional options.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedBackendInformerWithOptions]).
+func NewBackendInformerWithOptions(client versioned.Interface, options internalinterfaces.InformerOptions) cache.SharedIndexInformer {
+	return NewTypedBackendInformerWithOptions(client, options)
+}
+
+// NewTypedBackendInformerWithOptions constructs a new informer for Backend type with additional options.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedBackendInformerWithOptions(client versioned.Interface, options internalinterfaces.InformerOptions) BackendIndexInformer {
+	gvr := schema.GroupVersionResource{Group: "core.apoxy.dev", Version: "v1alpha2", Resource: "backends"}
+	identifier := options.InformerName.WithResource(gvr)
+	tweakListOptions := options.TweakListOptions
+	return cache.NewTypedSharedIndexInformer[*apicorev1alpha2.Backend](cache.NewSharedIndexInformerWithOptions(
 		cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
-			ListFunc: func(options v1.ListOptions) (runtime.Object, error) {
+			ListFunc: func(opts v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.CoreV1alpha2().Backends().List(context.Background(), options)
+				return client.CoreV1alpha2().Backends().List(context.Background(), opts)
 			},
-			WatchFunc: func(options v1.ListOptions) (watch.Interface, error) {
+			WatchFunc: func(opts v1.ListOptions) (watch.Interface, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.CoreV1alpha2().Backends().Watch(context.Background(), options)
+				return client.CoreV1alpha2().Backends().Watch(context.Background(), opts)
 			},
-			ListWithContextFunc: func(ctx context.Context, options v1.ListOptions) (runtime.Object, error) {
+			ListWithContextFunc: func(ctx context.Context, opts v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.CoreV1alpha2().Backends().List(ctx, options)
+				return client.CoreV1alpha2().Backends().List(ctx, opts)
 			},
-			WatchFuncWithContext: func(ctx context.Context, options v1.ListOptions) (watch.Interface, error) {
+			WatchFuncWithContext: func(ctx context.Context, opts v1.ListOptions) (watch.Interface, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.CoreV1alpha2().Backends().Watch(ctx, options)
+				return client.CoreV1alpha2().Backends().Watch(ctx, opts)
 			},
 		}, client),
 		&apicorev1alpha2.Backend{},
-		resyncPeriod,
-		indexers,
-	)
+		cache.SharedIndexInformerOptions{
+			ResyncPeriod: options.ResyncPeriod,
+			Indexers:     options.Indexers,
+			Identifier:   identifier,
+		},
+	))
 }
 
 func (f *backendInformer) defaultInformer(client versioned.Interface, resyncPeriod time.Duration) cache.SharedIndexInformer {
-	return NewFilteredBackendInformer(client, resyncPeriod, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, f.tweakListOptions)
+	return NewTypedBackendInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, InformerName: f.factory.InformerName(), TweakListOptions: f.tweakListOptions})
 }
 
 func (f *backendInformer) Informer() cache.SharedIndexInformer {
-	return f.factory.InformerFor(&apicorev1alpha2.Backend{}, f.defaultInformer)
+	return f.TypedInformer()
+}
+
+func (f *backendInformer) TypedInformer() BackendIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apicorev1alpha2.Backend](f.factory.InformerFor(&apicorev1alpha2.Backend{}, f.defaultInformer))
 }
 
 func (f *backendInformer) Lister() corev1alpha2.BackendLister {
 	return corev1alpha2.NewBackendLister(f.Informer().GetIndexer())
+}
+
+// ToTypedBackendInformer converts an untyped informer into a TypedBackendInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *Backend. If that is not the case, calling type-safe methods of the returned
+// TypedBackendInformer leads to runtime panics. A safer alternative is to pass
+// around a TypedBackendInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToTypedBackendInformer(informer BackendInformer) TypedBackendInformer {
+	if informer, ok := informer.(TypedBackendInformer); ok {
+		return informer
+	}
+	return &backendTypedInformerAdapter{informer}
+}
+
+type backendTypedInformerAdapter struct {
+	BackendInformer
+}
+
+func (a *backendTypedInformerAdapter) TypedInformer() BackendIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apicorev1alpha2.Backend](a.Informer())
+}
+
+// ToBackendIndexInformer converts an untyped informer into a BackendIndexInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *Backend. If that is not the case, calling type-safe methods of the returned
+// BackendIndexInformer leads to runtime panics. A safer alternative is to pass
+// around a BackendIndexInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToBackendIndexInformer(informer cache.SharedIndexInformer) BackendIndexInformer {
+	if informer, ok := informer.(BackendIndexInformer); ok {
+		return informer
+	}
+	return cache.NewTypedSharedIndexInformer[*apicorev1alpha2.Backend](informer)
 }

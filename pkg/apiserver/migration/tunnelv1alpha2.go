@@ -37,19 +37,15 @@ const (
 	legacyTunnelAgentPrefix = kinePrefix + "tunnelagents.core.apoxy.dev/"
 )
 
-// kvStore is the backend surface the migration needs: prefix reads and
-// single-key tombstones. Delete goes through a transaction because kine does not
-// implement the etcd DeleteRange RPC directly (see kineKV.Delete).
+// kvStore lets the migration access legacy keys directly. The typed client
+// has no methods for Tunnel or TunnelAgent in core.apoxy.dev/v1alpha2.
 type kvStore interface {
 	Get(ctx context.Context, key string, opts ...clientv3.OpOption) (*clientv3.GetResponse, error)
 	Delete(ctx context.Context, key string, modRevision int64) error
 }
 
-// kineKV adapts a *clientv3.Client to kvStore. kine implements neither the
-// standalone DeleteRange RPC nor an unguarded transaction; it only accepts the
-// exact optimistic-concurrency shape the apiserver's storage layer uses. A
-// tombstone is therefore issued as an If(ModRevision==rev)/Then(Delete)/Else(Get)
-// transaction keyed on the revision observed during the read.
+// kineKV checks the revision in the delete transaction. Without this
+// check, the migration could delete a value that changed after the read.
 type kineKV struct{ cli *clientv3.Client }
 
 func (k kineKV) Get(ctx context.Context, key string, opts ...clientv3.OpOption) (*clientv3.GetResponse, error) {

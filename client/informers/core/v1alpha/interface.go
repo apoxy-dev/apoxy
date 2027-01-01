@@ -24,15 +24,15 @@ import (
 // Interface provides access to all the informers in this group version.
 type Interface interface {
 	// Backends returns a BackendInformer.
-	Backends() BackendInformer
+	Backends() TypedBackendInformer
 	// CloudMonitoringIntegrations returns a CloudMonitoringIntegrationInformer.
-	CloudMonitoringIntegrations() CloudMonitoringIntegrationInformer
+	CloudMonitoringIntegrations() TypedCloudMonitoringIntegrationInformer
 	// DomainZones returns a DomainZoneInformer.
-	DomainZones() DomainZoneInformer
+	DomainZones() TypedDomainZoneInformer
 	// SecretStores returns a SecretStoreInformer.
-	SecretStores() SecretStoreInformer
+	SecretStores() TypedSecretStoreInformer
 	// TunnelNodes returns a TunnelNodeInformer.
-	TunnelNodes() TunnelNodeInformer
+	TunnelNodes() TypedTunnelNodeInformer
 }
 
 type version struct {
@@ -46,27 +46,27 @@ func New(f internalinterfaces.SharedInformerFactory, namespace string, tweakList
 	return &version{factory: f, namespace: namespace, tweakListOptions: tweakListOptions}
 }
 
-// Backends returns a BackendInformer.
-func (v *version) Backends() BackendInformer {
+// Backends returns a TypedBackendInformer.
+func (v *version) Backends() TypedBackendInformer {
 	return &backendInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
-// CloudMonitoringIntegrations returns a CloudMonitoringIntegrationInformer.
-func (v *version) CloudMonitoringIntegrations() CloudMonitoringIntegrationInformer {
+// CloudMonitoringIntegrations returns a TypedCloudMonitoringIntegrationInformer.
+func (v *version) CloudMonitoringIntegrations() TypedCloudMonitoringIntegrationInformer {
 	return &cloudMonitoringIntegrationInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
-// DomainZones returns a DomainZoneInformer.
-func (v *version) DomainZones() DomainZoneInformer {
+// DomainZones returns a TypedDomainZoneInformer.
+func (v *version) DomainZones() TypedDomainZoneInformer {
 	return &domainZoneInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
-// SecretStores returns a SecretStoreInformer.
-func (v *version) SecretStores() SecretStoreInformer {
+// SecretStores returns a TypedSecretStoreInformer.
+func (v *version) SecretStores() TypedSecretStoreInformer {
 	return &secretStoreInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
-// TunnelNodes returns a TunnelNodeInformer.
-func (v *version) TunnelNodes() TunnelNodeInformer {
+// TunnelNodes returns a TypedTunnelNodeInformer.
+func (v *version) TunnelNodes() TypedTunnelNodeInformer {
 	return &tunnelNodeInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }

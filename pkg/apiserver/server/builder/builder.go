@@ -650,7 +650,7 @@ func (d defaultStrategy) Validate(ctx context.Context, obj runtime.Object) field
 	return nil
 }
 
-func (d defaultStrategy) AllowCreateOnUpdate() bool {
+func (d defaultStrategy) AllowCreateOnUpdate(context.Context) bool {
 	if d.Object == nil {
 		return false
 	}
@@ -660,7 +660,7 @@ func (d defaultStrategy) AllowCreateOnUpdate() bool {
 	return false
 }
 
-func (d defaultStrategy) AllowUnconditionalUpdate() bool {
+func (d defaultStrategy) AllowUnconditionalUpdate(context.Context) bool {
 	if d.Object == nil {
 		return false
 	}

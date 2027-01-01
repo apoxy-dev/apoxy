@@ -46,6 +46,8 @@ type NetlinkRouter struct {
 
 	iptV4, iptV6 utiliptables.Interface
 
+	dnatMu sync.Mutex
+
 	dmux *connection.DstMuxedConn
 
 	packetObserver connection.PacketObserver
@@ -292,6 +294,12 @@ func probability(n int) string {
 }
 
 func (r *NetlinkRouter) syncDNATChain() error {
+	// Restore replaces all rules in the chain. Hold the lock from
+	// Prefixes through Restore so a call with an old list of peers
+	// cannot overwrite newer rules.
+	r.dnatMu.Lock()
+	defer r.dnatMu.Unlock()
+
 	natChains := proxyutil.NewLineBuffer()
 	natChains.Write(utiliptables.MakeChainLine(ChainA3yTunRules))
 

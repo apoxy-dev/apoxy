@@ -1,12 +1,18 @@
 package apiserver
 
 import (
+	"bytes"
+	"context"
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	_ "github.com/mattn/go-sqlite3"
+	"github.com/sirupsen/logrus"
+	clientv3 "go.etcd.io/etcd/client/v3"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apiserver/pkg/registry/generic"
@@ -223,5 +229,129 @@ func TestEnableAutoVacuum(t *testing.T) {
 
 	if after >= before {
 		t.Errorf("DB did not shrink: before=%d after=%d", before, after)
+	}
+}
+
+func TestNewKineStoragePercentSign(t *testing.T) {
+	cases := []struct {
+		name string
+		file string
+		args map[string]string
+	}{
+		{name: "no percent sign", file: "api.db"},
+		{name: "valid escape", file: "customer%20one.db"},
+		{name: "invalid escape", file: "100%.db"},
+		// If Kine decodes "%2B" first, the SQLite driver reads "+" as a space.
+		// The driver then rejects "Etc/GMT 5" as an unknown time zone.
+		{name: "escape in an argument", file: "args.db", args: map[string]string{"_loc": "Etc%2FGMT%2B5"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Kine closes the database in a goroutine. After we call cancel,
+			// SQLite can still write files. The cleanup for t.TempDir fails
+			// the test if it cannot remove the directory.
+			dir, err := os.MkdirTemp("", "kine-*")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer os.RemoveAll(dir)
+			// If the SQLite driver rejects _loc, Kine can make 300 attempts
+			// to open the database. It waits one second between attempts.
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			path := filepath.Join(dir, tc.file)
+			if _, _, err := NewKineStorage(ctx, path, tc.args, "plain"); err != nil {
+				t.Fatal(err)
+			}
+
+			db, err := sql.Open("sqlite3", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			// enableAutoVacuum opens this file before Kine starts.
+			// The file can exist even if Kine uses a different database.
+			var tables int
+			if err := db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'kine'").Scan(&tables); err != nil {
+				t.Fatal(err)
+			}
+			if tables != 1 {
+				t.Errorf("Kine did not open %q", path)
+			}
+		})
+	}
+}
+
+func TestKineLogHidesValues(t *testing.T) {
+	dir, err := os.MkdirTemp("", "kine-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	path := filepath.Join(dir, "api.db")
+	_, etcdConfig, err := NewKineStorage(ctx, path, nil, "plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kv, err := clientv3.New(clientv3.Config{Context: ctx, Endpoints: etcdConfig.Endpoints, DialTimeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer kv.Close()
+	// A direct Put would test a different log message. In this transaction,
+	// Kine calls Create for revision zero and Update for any other revision.
+	put := func(key string, revision int64, value string) (*clientv3.TxnResponse, error) {
+		return kv.Txn(ctx).
+			If(clientv3.Compare(clientv3.ModRevision(key), "=", revision)).
+			Then(clientv3.OpPut(key, value)).
+			Else(clientv3.OpGet(key)).
+			Commit()
+	}
+	created, err := put("/kine/old", 0, "{}")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := sql.Open("sqlite3", path+"?_busy_timeout=5000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	// Kine inserts a new row even when it updates an existing key.
+	// One INSERT trigger can make both writes fail.
+	if _, err := db.Exec("CREATE TRIGGER fail BEFORE INSERT ON kine BEGIN SELECT RAISE(ABORT, 'disk is full'); END"); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name     string
+		key      string
+		revision int64
+	}{
+		{name: "create", key: "/kine/new"},
+		{name: "update", key: "/kine/old", revision: created.Header.Revision},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			out := logrus.StandardLogger().Out
+			logrus.SetOutput(&buf)
+			// Protobuf escapes the quotes, backslash and newline. A match
+			// that stops at the first escaped quote leaves "secret" in the log.
+			_, err := put(tc.key, tc.revision, "{\"data\": \"top\\secret\"}\n")
+			logrus.SetOutput(out)
+			if err == nil {
+				t.Fatal("the write did not fail")
+			}
+			got := buf.String()
+			if !strings.Contains(got, "error in txn") || !strings.Contains(got, tc.key) {
+				t.Errorf("the log does not name the failed write: %s", got)
+			}
+			if strings.Contains(got, "secret") {
+				t.Errorf("the log shows the value: %s", got)
+			}
+		})
 	}
 }

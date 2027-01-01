@@ -24,15 +24,15 @@ import (
 // Interface provides access to all the informers in this group version.
 type Interface interface {
 	// Builds returns a BuildInformer.
-	Builds() BuildInformer
+	Builds() TypedBuildInformer
 	// EgressGateways returns a EgressGatewayInformer.
-	EgressGateways() EgressGatewayInformer
+	EgressGateways() TypedEgressGatewayInformer
 	// EgressRoutes returns a EgressRouteInformer.
-	EgressRoutes() EgressRouteInformer
+	EgressRoutes() TypedEgressRouteInformer
 	// Services returns a ServiceInformer.
-	Services() ServiceInformer
+	Services() TypedServiceInformer
 	// ServiceRevisions returns a ServiceRevisionInformer.
-	ServiceRevisions() ServiceRevisionInformer
+	ServiceRevisions() TypedServiceRevisionInformer
 }
 
 type version struct {
@@ -46,27 +46,27 @@ func New(f internalinterfaces.SharedInformerFactory, namespace string, tweakList
 	return &version{factory: f, namespace: namespace, tweakListOptions: tweakListOptions}
 }
 
-// Builds returns a BuildInformer.
-func (v *version) Builds() BuildInformer {
+// Builds returns a TypedBuildInformer.
+func (v *version) Builds() TypedBuildInformer {
 	return &buildInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
-// EgressGateways returns a EgressGatewayInformer.
-func (v *version) EgressGateways() EgressGatewayInformer {
+// EgressGateways returns a TypedEgressGatewayInformer.
+func (v *version) EgressGateways() TypedEgressGatewayInformer {
 	return &egressGatewayInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
-// EgressRoutes returns a EgressRouteInformer.
-func (v *version) EgressRoutes() EgressRouteInformer {
+// EgressRoutes returns a TypedEgressRouteInformer.
+func (v *version) EgressRoutes() TypedEgressRouteInformer {
 	return &egressRouteInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
-// Services returns a ServiceInformer.
-func (v *version) Services() ServiceInformer {
+// Services returns a TypedServiceInformer.
+func (v *version) Services() TypedServiceInformer {
 	return &serviceInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
-// ServiceRevisions returns a ServiceRevisionInformer.
-func (v *version) ServiceRevisions() ServiceRevisionInformer {
+// ServiceRevisions returns a TypedServiceRevisionInformer.
+func (v *version) ServiceRevisions() TypedServiceRevisionInformer {
 	return &serviceRevisionInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }

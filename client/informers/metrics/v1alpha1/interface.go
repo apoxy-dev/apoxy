@@ -24,9 +24,9 @@ import (
 // Interface provides access to all the informers in this group version.
 type Interface interface {
 	// Metrics returns a MetricInformer.
-	Metrics() MetricInformer
+	Metrics() TypedMetricInformer
 	// MetricSources returns a MetricSourceInformer.
-	MetricSources() MetricSourceInformer
+	MetricSources() TypedMetricSourceInformer
 }
 
 type version struct {
@@ -40,12 +40,12 @@ func New(f internalinterfaces.SharedInformerFactory, namespace string, tweakList
 	return &version{factory: f, namespace: namespace, tweakListOptions: tweakListOptions}
 }
 
-// Metrics returns a MetricInformer.
-func (v *version) Metrics() MetricInformer {
+// Metrics returns a TypedMetricInformer.
+func (v *version) Metrics() TypedMetricInformer {
 	return &metricInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
-// MetricSources returns a MetricSourceInformer.
-func (v *version) MetricSources() MetricSourceInformer {
+// MetricSources returns a TypedMetricSourceInformer.
+func (v *version) MetricSources() TypedMetricSourceInformer {
 	return &metricSourceInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }

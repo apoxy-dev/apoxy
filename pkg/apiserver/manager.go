@@ -428,14 +428,17 @@ func WithAuthorizer(a authorizer.Authorizer) Option {
 	}
 }
 
-// simpleAuthAuthorizer returns the authorizer of simple auth: a, if set, then
-// allow-all.
-func simpleAuthAuthorizer(a authorizer.Authorizer) authorizer.Authorizer {
+// simpleAuthAuthorizer puts allow-all last so a can deny requests.
+// The union stops at the first Allow or Deny.
+func simpleAuthAuthorizer(a authorizer.Authorizer) (authorizer.Authorizer, error) {
 	allowAll := authorizerfactory.NewAlwaysAllowAuthorizer()
 	if a == nil {
-		return allowAll
+		return allowAll, nil
 	}
-	return authzunion.New(a, allowAll)
+	return authzunion.New(
+		authzunion.NamedAuthorizer{AuthorizerName: "server", Authorizer: a},
+		authzunion.NamedAuthorizer{AuthorizerName: "allow-all", Authorizer: allowAll},
+	)
 }
 
 // WithInClusterAuth enables in-cluster authentication.
@@ -1169,6 +1172,11 @@ func start(
 	if openAPIGetter == nil {
 		openAPIGetter = apoxyopenapi.GetOpenAPIDefinitions
 	}
+	// The WithConfigFns callback runs twice and cannot return an error.
+	simpleAuthz, err := simpleAuthAuthorizer(opts.authorizer)
+	if err != nil {
+		return fmt.Errorf("failed to create the authorizer: %w", err)
+	}
 	serverOpts, err := srvBuilder.
 		WithOpenAPIDefinitions("apoxy", "0.1.0", openAPIGetter).
 		DisableAuthorization().
@@ -1210,15 +1218,15 @@ func start(
 				}, nil
 			}
 
-			o.RecommendedOptions.SecureServing = &apiserveropts.SecureServingOptionsWithLoopback{
-				SecureServingOptions: &apiserveropts.SecureServingOptions{
-					BindAddress: netutils.ParseIPSloppy(opts.bindAddress),
-					BindPort:    opts.bindPort,
-					ServerCert: apiserveropts.GeneratableKeyCert{
-						GeneratedCert: genCert,
-					},
+			// WithLoopback sets the clock for the certificate expiry check.
+			// The API server panics if it creates this check with a nil clock.
+			o.RecommendedOptions.SecureServing = (&apiserveropts.SecureServingOptions{
+				BindAddress: netutils.ParseIPSloppy(opts.bindAddress),
+				BindPort:    opts.bindPort,
+				ServerCert: apiserveropts.GeneratableKeyCert{
+					GeneratedCert: genCert,
 				},
-			}
+			}).WithLoopback()
 
 			if opts.enableInClusterAuth {
 				o.RecommendedOptions.Authentication = apiserveropts.NewDelegatingAuthenticationOptions()
@@ -1302,7 +1310,7 @@ func start(
 				}
 				c.Authentication.Authenticator = authn
 				c.Authorization.Authorizer = secretstore.NewValuesReadAuthorizer(
-					simpleAuthAuthorizer(opts.authorizer), opts.secretValuesAuthz)
+					simpleAuthz, opts.secretValuesAuthz)
 			} else if opts.enableInClusterAuth {
 				// For in-cluster auth, we use the default delegating (to the kube-apiserver)
 				// authenticator and authorizer.

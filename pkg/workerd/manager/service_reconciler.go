@@ -489,7 +489,9 @@ func (r *ServiceReconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manag
 		Named("compute-service-minting").
 		WithOptions(controller.Options{
 			MaxConcurrentReconciles: mintingConcurrency,
-			// Without this, the manager can take 30 s to stop. https://github.com/kubernetes-sigs/controller-runtime/issues/3538
+			// With priorities, updates and their build checks can block new
+			// revisions for Services on the first list after a restart.
+			// A shared retry limit reduces traffic to a failing registry.
 			UsePriorityQueue: ptr.To(false),
 		}).
 		For(&computev1alpha1.Service{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).

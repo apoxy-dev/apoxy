@@ -24,9 +24,9 @@ import (
 // Interface provides access to all the informers in this group version.
 type Interface interface {
 	// DomainRecords returns a DomainRecordInformer.
-	DomainRecords() DomainRecordInformer
+	DomainRecords() TypedDomainRecordInformer
 	// DomainZones returns a DomainZoneInformer.
-	DomainZones() DomainZoneInformer
+	DomainZones() TypedDomainZoneInformer
 }
 
 type version struct {
@@ -40,12 +40,12 @@ func New(f internalinterfaces.SharedInformerFactory, namespace string, tweakList
 	return &version{factory: f, namespace: namespace, tweakListOptions: tweakListOptions}
 }
 
-// DomainRecords returns a DomainRecordInformer.
-func (v *version) DomainRecords() DomainRecordInformer {
+// DomainRecords returns a TypedDomainRecordInformer.
+func (v *version) DomainRecords() TypedDomainRecordInformer {
 	return &domainRecordInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
-// DomainZones returns a DomainZoneInformer.
-func (v *version) DomainZones() DomainZoneInformer {
+// DomainZones returns a TypedDomainZoneInformer.
+func (v *version) DomainZones() TypedDomainZoneInformer {
 	return &domainZoneInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }

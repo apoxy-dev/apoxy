@@ -76,7 +76,7 @@ func (p *GatewayClass) GetStatus() resource.StatusSubResource {
 }
 
 type GatewayClassStatus struct {
-	gwapiv1.GatewayClassStatus
+	gwapiv1.GatewayClassStatus `json:",inline"`
 }
 
 var _ resource.StatusSubResource = &GatewayClassStatus{}
@@ -165,7 +165,7 @@ func (p *Gateway) GetStatus() resource.StatusSubResource {
 }
 
 type GatewayStatus struct {
-	gwapiv1.GatewayStatus
+	gwapiv1.GatewayStatus `json:",inline"`
 }
 
 var _ resource.StatusSubResource = &GatewayStatus{}
@@ -254,7 +254,7 @@ func (p *HTTPRoute) GetStatus() resource.StatusSubResource {
 }
 
 type HTTPRouteStatus struct {
-	gwapiv1.HTTPRouteStatus
+	gwapiv1.HTTPRouteStatus `json:",inline"`
 }
 
 var _ resource.StatusSubResource = &HTTPRouteStatus{}
@@ -343,7 +343,7 @@ func (p *GRPCRoute) GetStatus() resource.StatusSubResource {
 }
 
 type GRPCRouteStatus struct {
-	gwapiv1.GRPCRouteStatus
+	gwapiv1.GRPCRouteStatus `json:",inline"`
 }
 
 var _ resource.StatusSubResource = &GRPCRouteStatus{}

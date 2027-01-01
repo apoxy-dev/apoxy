@@ -29,7 +29,11 @@ func TestSimpleAuthAuthorizer(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			attrs := authorizer.AttributesRecord{User: &user.DefaultInfo{Name: tc.user}}
-			got, _, err := simpleAuthAuthorizer(tc.authz).Authorize(context.Background(), attrs)
+			authz, err := simpleAuthAuthorizer(tc.authz)
+			if err != nil {
+				t.Fatalf("simpleAuthAuthorizer() error = %v", err)
+			}
+			got, _, err := authz.Authorize(context.Background(), attrs)
 			if err != nil {
 				t.Fatalf("Authorize() error = %v", err)
 			}

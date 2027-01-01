@@ -24,13 +24,13 @@ import (
 // Interface provides access to all the informers in this group version.
 type Interface interface {
 	// Relays returns a RelayInformer.
-	Relays() RelayInformer
+	Relays() TypedRelayInformer
 	// Tunnels returns a TunnelInformer.
-	Tunnels() TunnelInformer
+	Tunnels() TypedTunnelInformer
 	// VPCNetworks returns a VPCNetworkInformer.
-	VPCNetworks() VPCNetworkInformer
+	VPCNetworks() TypedVPCNetworkInformer
 	// VPCServices returns a VPCServiceInformer.
-	VPCServices() VPCServiceInformer
+	VPCServices() TypedVPCServiceInformer
 }
 
 type version struct {
@@ -44,22 +44,22 @@ func New(f internalinterfaces.SharedInformerFactory, namespace string, tweakList
 	return &version{factory: f, namespace: namespace, tweakListOptions: tweakListOptions}
 }
 
-// Relays returns a RelayInformer.
-func (v *version) Relays() RelayInformer {
+// Relays returns a TypedRelayInformer.
+func (v *version) Relays() TypedRelayInformer {
 	return &relayInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
-// Tunnels returns a TunnelInformer.
-func (v *version) Tunnels() TunnelInformer {
+// Tunnels returns a TypedTunnelInformer.
+func (v *version) Tunnels() TypedTunnelInformer {
 	return &tunnelInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
-// VPCNetworks returns a VPCNetworkInformer.
-func (v *version) VPCNetworks() VPCNetworkInformer {
+// VPCNetworks returns a TypedVPCNetworkInformer.
+func (v *version) VPCNetworks() TypedVPCNetworkInformer {
 	return &vPCNetworkInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
-// VPCServices returns a VPCServiceInformer.
-func (v *version) VPCServices() VPCServiceInformer {
+// VPCServices returns a TypedVPCServiceInformer.
+func (v *version) VPCServices() TypedVPCServiceInformer {
 	return &vPCServiceInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }

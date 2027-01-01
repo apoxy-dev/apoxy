@@ -27,16 +27,45 @@ import (
 	versioned "github.com/apoxy-dev/apoxy/client/versioned"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	runtime "k8s.io/apimachinery/pkg/runtime"
+	schema "k8s.io/apimachinery/pkg/runtime/schema"
 	watch "k8s.io/apimachinery/pkg/watch"
 	cache "k8s.io/client-go/tools/cache"
 )
 
 // MetricSourceInformer provides access to a shared informer and lister for
-// MetricSources.
+// MetricSources. Prefer using the type-safe variant (see [TypedMetricSourceInformer]).
 type MetricSourceInformer interface {
 	Informer() cache.SharedIndexInformer
 	Lister() metricsv1alpha1.MetricSourceLister
 }
+
+// TypedMetricSourceInformer provides access to a shared informer and lister for
+// MetricSources, including the type-safe TypedInformer variant.
+// It is a superset of MetricSourceInformer.
+type TypedMetricSourceInformer interface {
+	Informer() cache.SharedIndexInformer
+	TypedInformer() MetricSourceIndexInformer
+	Lister() metricsv1alpha1.MetricSourceLister
+}
+
+// MetricSourceIndexInformer is a wrapper around the underlying [cache.SharedIndexInformer]
+// with type-safe variants of several methods.
+type MetricSourceIndexInformer cache.TypedSharedIndexInformer[*apimetricsv1alpha1.MetricSource]
+
+// MetricSourceHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerFuncs] for MetricSource.
+type MetricSourceHandlerFuncs = cache.TypedResourceEventHandlerFuncs[*apimetricsv1alpha1.MetricSource]
+
+// MetricSourceDetailedHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerDetailedFuncs] for MetricSource.
+type MetricSourceDetailedHandlerFuncs = cache.TypedResourceEventHandlerDetailedFuncs[*apimetricsv1alpha1.MetricSource]
+
+// MetricSourceFilteringHandler is a specialization of [cache.TypedFilteringResourceEventHandler] for MetricSource.
+type MetricSourceFilteringHandler = cache.TypedFilteringResourceEventHandler[*apimetricsv1alpha1.MetricSource]
+
+// MetricSourceIndexers is a specialization of [cache.TypedIndexers] for MetricSource.
+type MetricSourceIndexers = cache.TypedIndexers[*apimetricsv1alpha1.MetricSource]
+
+// DeletedMetricSource is a specialization of [cache.DeletedObject] for MetricSource.
+type DeletedMetricSource = cache.DeletedObject[*apimetricsv1alpha1.MetricSource]
 
 type metricSourceInformer struct {
 	factory          internalinterfaces.SharedInformerFactory
@@ -46,55 +75,132 @@ type metricSourceInformer struct {
 // NewMetricSourceInformer constructs a new informer for MetricSource type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedMetricSourceInformer]).
 func NewMetricSourceInformer(client versioned.Interface, resyncPeriod time.Duration, indexers cache.Indexers) cache.SharedIndexInformer {
-	return NewFilteredMetricSourceInformer(client, resyncPeriod, indexers, nil)
+	return NewMetricSourceInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers})
+}
+
+// NewTypedMetricSourceInformer constructs a new informer for MetricSource type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedMetricSourceInformer(client versioned.Interface, resyncPeriod time.Duration, indexers MetricSourceIndexers) MetricSourceIndexInformer {
+	return NewTypedMetricSourceInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers)})
 }
 
 // NewFilteredMetricSourceInformer constructs a new informer for MetricSource type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedFilteredMetricSourceInformer]).
 func NewFilteredMetricSourceInformer(client versioned.Interface, resyncPeriod time.Duration, indexers cache.Indexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) cache.SharedIndexInformer {
-	return cache.NewSharedIndexInformer(
+	return NewTypedMetricSourceInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers, TweakListOptions: tweakListOptions})
+}
+
+// NewTypedFilteredMetricSourceInformer constructs a new informer for MetricSource type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedFilteredMetricSourceInformer(client versioned.Interface, resyncPeriod time.Duration, indexers MetricSourceIndexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) MetricSourceIndexInformer {
+	return NewTypedMetricSourceInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers), TweakListOptions: tweakListOptions})
+}
+
+// NewMetricSourceInformerWithOptions constructs a new informer for MetricSource type with additional options.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedMetricSourceInformerWithOptions]).
+func NewMetricSourceInformerWithOptions(client versioned.Interface, options internalinterfaces.InformerOptions) cache.SharedIndexInformer {
+	return NewTypedMetricSourceInformerWithOptions(client, options)
+}
+
+// NewTypedMetricSourceInformerWithOptions constructs a new informer for MetricSource type with additional options.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedMetricSourceInformerWithOptions(client versioned.Interface, options internalinterfaces.InformerOptions) MetricSourceIndexInformer {
+	gvr := schema.GroupVersionResource{Group: "metrics.apoxy.dev", Version: "v1alpha1", Resource: "metricsources"}
+	identifier := options.InformerName.WithResource(gvr)
+	tweakListOptions := options.TweakListOptions
+	return cache.NewTypedSharedIndexInformer[*apimetricsv1alpha1.MetricSource](cache.NewSharedIndexInformerWithOptions(
 		cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
-			ListFunc: func(options v1.ListOptions) (runtime.Object, error) {
+			ListFunc: func(opts v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.MetricsV1alpha1().MetricSources().List(context.Background(), options)
+				return client.MetricsV1alpha1().MetricSources().List(context.Background(), opts)
 			},
-			WatchFunc: func(options v1.ListOptions) (watch.Interface, error) {
+			WatchFunc: func(opts v1.ListOptions) (watch.Interface, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.MetricsV1alpha1().MetricSources().Watch(context.Background(), options)
+				return client.MetricsV1alpha1().MetricSources().Watch(context.Background(), opts)
 			},
-			ListWithContextFunc: func(ctx context.Context, options v1.ListOptions) (runtime.Object, error) {
+			ListWithContextFunc: func(ctx context.Context, opts v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.MetricsV1alpha1().MetricSources().List(ctx, options)
+				return client.MetricsV1alpha1().MetricSources().List(ctx, opts)
 			},
-			WatchFuncWithContext: func(ctx context.Context, options v1.ListOptions) (watch.Interface, error) {
+			WatchFuncWithContext: func(ctx context.Context, opts v1.ListOptions) (watch.Interface, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.MetricsV1alpha1().MetricSources().Watch(ctx, options)
+				return client.MetricsV1alpha1().MetricSources().Watch(ctx, opts)
 			},
 		}, client),
 		&apimetricsv1alpha1.MetricSource{},
-		resyncPeriod,
-		indexers,
-	)
+		cache.SharedIndexInformerOptions{
+			ResyncPeriod: options.ResyncPeriod,
+			Indexers:     options.Indexers,
+			Identifier:   identifier,
+		},
+	))
 }
 
 func (f *metricSourceInformer) defaultInformer(client versioned.Interface, resyncPeriod time.Duration) cache.SharedIndexInformer {
-	return NewFilteredMetricSourceInformer(client, resyncPeriod, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, f.tweakListOptions)
+	return NewTypedMetricSourceInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, InformerName: f.factory.InformerName(), TweakListOptions: f.tweakListOptions})
 }
 
 func (f *metricSourceInformer) Informer() cache.SharedIndexInformer {
-	return f.factory.InformerFor(&apimetricsv1alpha1.MetricSource{}, f.defaultInformer)
+	return f.TypedInformer()
+}
+
+func (f *metricSourceInformer) TypedInformer() MetricSourceIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apimetricsv1alpha1.MetricSource](f.factory.InformerFor(&apimetricsv1alpha1.MetricSource{}, f.defaultInformer))
 }
 
 func (f *metricSourceInformer) Lister() metricsv1alpha1.MetricSourceLister {
 	return metricsv1alpha1.NewMetricSourceLister(f.Informer().GetIndexer())
+}
+
+// ToTypedMetricSourceInformer converts an untyped informer into a TypedMetricSourceInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *MetricSource. If that is not the case, calling type-safe methods of the returned
+// TypedMetricSourceInformer leads to runtime panics. A safer alternative is to pass
+// around a TypedMetricSourceInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToTypedMetricSourceInformer(informer MetricSourceInformer) TypedMetricSourceInformer {
+	if informer, ok := informer.(TypedMetricSourceInformer); ok {
+		return informer
+	}
+	return &metricSourceTypedInformerAdapter{informer}
+}
+
+type metricSourceTypedInformerAdapter struct {
+	MetricSourceInformer
+}
+
+func (a *metricSourceTypedInformerAdapter) TypedInformer() MetricSourceIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apimetricsv1alpha1.MetricSource](a.Informer())
+}
+
+// ToMetricSourceIndexInformer converts an untyped informer into a MetricSourceIndexInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *MetricSource. If that is not the case, calling type-safe methods of the returned
+// MetricSourceIndexInformer leads to runtime panics. A safer alternative is to pass
+// around a MetricSourceIndexInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToMetricSourceIndexInformer(informer cache.SharedIndexInformer) MetricSourceIndexInformer {
+	if informer, ok := informer.(MetricSourceIndexInformer); ok {
+		return informer
+	}
+	return cache.NewTypedSharedIndexInformer[*apimetricsv1alpha1.MetricSource](informer)
 }

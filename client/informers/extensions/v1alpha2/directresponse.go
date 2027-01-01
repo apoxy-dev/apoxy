@@ -27,16 +27,45 @@ import (
 	versioned "github.com/apoxy-dev/apoxy/client/versioned"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	runtime "k8s.io/apimachinery/pkg/runtime"
+	schema "k8s.io/apimachinery/pkg/runtime/schema"
 	watch "k8s.io/apimachinery/pkg/watch"
 	cache "k8s.io/client-go/tools/cache"
 )
 
 // DirectResponseInformer provides access to a shared informer and lister for
-// DirectResponses.
+// DirectResponses. Prefer using the type-safe variant (see [TypedDirectResponseInformer]).
 type DirectResponseInformer interface {
 	Informer() cache.SharedIndexInformer
 	Lister() extensionsv1alpha2.DirectResponseLister
 }
+
+// TypedDirectResponseInformer provides access to a shared informer and lister for
+// DirectResponses, including the type-safe TypedInformer variant.
+// It is a superset of DirectResponseInformer.
+type TypedDirectResponseInformer interface {
+	Informer() cache.SharedIndexInformer
+	TypedInformer() DirectResponseIndexInformer
+	Lister() extensionsv1alpha2.DirectResponseLister
+}
+
+// DirectResponseIndexInformer is a wrapper around the underlying [cache.SharedIndexInformer]
+// with type-safe variants of several methods.
+type DirectResponseIndexInformer cache.TypedSharedIndexInformer[*apiextensionsv1alpha2.DirectResponse]
+
+// DirectResponseHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerFuncs] for DirectResponse.
+type DirectResponseHandlerFuncs = cache.TypedResourceEventHandlerFuncs[*apiextensionsv1alpha2.DirectResponse]
+
+// DirectResponseDetailedHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerDetailedFuncs] for DirectResponse.
+type DirectResponseDetailedHandlerFuncs = cache.TypedResourceEventHandlerDetailedFuncs[*apiextensionsv1alpha2.DirectResponse]
+
+// DirectResponseFilteringHandler is a specialization of [cache.TypedFilteringResourceEventHandler] for DirectResponse.
+type DirectResponseFilteringHandler = cache.TypedFilteringResourceEventHandler[*apiextensionsv1alpha2.DirectResponse]
+
+// DirectResponseIndexers is a specialization of [cache.TypedIndexers] for DirectResponse.
+type DirectResponseIndexers = cache.TypedIndexers[*apiextensionsv1alpha2.DirectResponse]
+
+// DeletedDirectResponse is a specialization of [cache.DeletedObject] for DirectResponse.
+type DeletedDirectResponse = cache.DeletedObject[*apiextensionsv1alpha2.DirectResponse]
 
 type directResponseInformer struct {
 	factory          internalinterfaces.SharedInformerFactory
@@ -46,55 +75,132 @@ type directResponseInformer struct {
 // NewDirectResponseInformer constructs a new informer for DirectResponse type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedDirectResponseInformer]).
 func NewDirectResponseInformer(client versioned.Interface, resyncPeriod time.Duration, indexers cache.Indexers) cache.SharedIndexInformer {
-	return NewFilteredDirectResponseInformer(client, resyncPeriod, indexers, nil)
+	return NewDirectResponseInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers})
+}
+
+// NewTypedDirectResponseInformer constructs a new informer for DirectResponse type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedDirectResponseInformer(client versioned.Interface, resyncPeriod time.Duration, indexers DirectResponseIndexers) DirectResponseIndexInformer {
+	return NewTypedDirectResponseInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers)})
 }
 
 // NewFilteredDirectResponseInformer constructs a new informer for DirectResponse type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedFilteredDirectResponseInformer]).
 func NewFilteredDirectResponseInformer(client versioned.Interface, resyncPeriod time.Duration, indexers cache.Indexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) cache.SharedIndexInformer {
-	return cache.NewSharedIndexInformer(
+	return NewTypedDirectResponseInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers, TweakListOptions: tweakListOptions})
+}
+
+// NewTypedFilteredDirectResponseInformer constructs a new informer for DirectResponse type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedFilteredDirectResponseInformer(client versioned.Interface, resyncPeriod time.Duration, indexers DirectResponseIndexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) DirectResponseIndexInformer {
+	return NewTypedDirectResponseInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers), TweakListOptions: tweakListOptions})
+}
+
+// NewDirectResponseInformerWithOptions constructs a new informer for DirectResponse type with additional options.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedDirectResponseInformerWithOptions]).
+func NewDirectResponseInformerWithOptions(client versioned.Interface, options internalinterfaces.InformerOptions) cache.SharedIndexInformer {
+	return NewTypedDirectResponseInformerWithOptions(client, options)
+}
+
+// NewTypedDirectResponseInformerWithOptions constructs a new informer for DirectResponse type with additional options.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedDirectResponseInformerWithOptions(client versioned.Interface, options internalinterfaces.InformerOptions) DirectResponseIndexInformer {
+	gvr := schema.GroupVersionResource{Group: "extensions.apoxy.dev", Version: "v1alpha2", Resource: "directresponses"}
+	identifier := options.InformerName.WithResource(gvr)
+	tweakListOptions := options.TweakListOptions
+	return cache.NewTypedSharedIndexInformer[*apiextensionsv1alpha2.DirectResponse](cache.NewSharedIndexInformerWithOptions(
 		cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
-			ListFunc: func(options v1.ListOptions) (runtime.Object, error) {
+			ListFunc: func(opts v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.ExtensionsV1alpha2().DirectResponses().List(context.Background(), options)
+				return client.ExtensionsV1alpha2().DirectResponses().List(context.Background(), opts)
 			},
-			WatchFunc: func(options v1.ListOptions) (watch.Interface, error) {
+			WatchFunc: func(opts v1.ListOptions) (watch.Interface, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.ExtensionsV1alpha2().DirectResponses().Watch(context.Background(), options)
+				return client.ExtensionsV1alpha2().DirectResponses().Watch(context.Background(), opts)
 			},
-			ListWithContextFunc: func(ctx context.Context, options v1.ListOptions) (runtime.Object, error) {
+			ListWithContextFunc: func(ctx context.Context, opts v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.ExtensionsV1alpha2().DirectResponses().List(ctx, options)
+				return client.ExtensionsV1alpha2().DirectResponses().List(ctx, opts)
 			},
-			WatchFuncWithContext: func(ctx context.Context, options v1.ListOptions) (watch.Interface, error) {
+			WatchFuncWithContext: func(ctx context.Context, opts v1.ListOptions) (watch.Interface, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.ExtensionsV1alpha2().DirectResponses().Watch(ctx, options)
+				return client.ExtensionsV1alpha2().DirectResponses().Watch(ctx, opts)
 			},
 		}, client),
 		&apiextensionsv1alpha2.DirectResponse{},
-		resyncPeriod,
-		indexers,
-	)
+		cache.SharedIndexInformerOptions{
+			ResyncPeriod: options.ResyncPeriod,
+			Indexers:     options.Indexers,
+			Identifier:   identifier,
+		},
+	))
 }
 
 func (f *directResponseInformer) defaultInformer(client versioned.Interface, resyncPeriod time.Duration) cache.SharedIndexInformer {
-	return NewFilteredDirectResponseInformer(client, resyncPeriod, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, f.tweakListOptions)
+	return NewTypedDirectResponseInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, InformerName: f.factory.InformerName(), TweakListOptions: f.tweakListOptions})
 }
 
 func (f *directResponseInformer) Informer() cache.SharedIndexInformer {
-	return f.factory.InformerFor(&apiextensionsv1alpha2.DirectResponse{}, f.defaultInformer)
+	return f.TypedInformer()
+}
+
+func (f *directResponseInformer) TypedInformer() DirectResponseIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apiextensionsv1alpha2.DirectResponse](f.factory.InformerFor(&apiextensionsv1alpha2.DirectResponse{}, f.defaultInformer))
 }
 
 func (f *directResponseInformer) Lister() extensionsv1alpha2.DirectResponseLister {
 	return extensionsv1alpha2.NewDirectResponseLister(f.Informer().GetIndexer())
+}
+
+// ToTypedDirectResponseInformer converts an untyped informer into a TypedDirectResponseInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *DirectResponse. If that is not the case, calling type-safe methods of the returned
+// TypedDirectResponseInformer leads to runtime panics. A safer alternative is to pass
+// around a TypedDirectResponseInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToTypedDirectResponseInformer(informer DirectResponseInformer) TypedDirectResponseInformer {
+	if informer, ok := informer.(TypedDirectResponseInformer); ok {
+		return informer
+	}
+	return &directResponseTypedInformerAdapter{informer}
+}
+
+type directResponseTypedInformerAdapter struct {
+	DirectResponseInformer
+}
+
+func (a *directResponseTypedInformerAdapter) TypedInformer() DirectResponseIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apiextensionsv1alpha2.DirectResponse](a.Informer())
+}
+
+// ToDirectResponseIndexInformer converts an untyped informer into a DirectResponseIndexInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *DirectResponse. If that is not the case, calling type-safe methods of the returned
+// DirectResponseIndexInformer leads to runtime panics. A safer alternative is to pass
+// around a DirectResponseIndexInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToDirectResponseIndexInformer(informer cache.SharedIndexInformer) DirectResponseIndexInformer {
+	if informer, ok := informer.(DirectResponseIndexInformer); ok {
+		return informer
+	}
+	return cache.NewTypedSharedIndexInformer[*apiextensionsv1alpha2.DirectResponse](informer)
 }

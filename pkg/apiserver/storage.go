@@ -7,12 +7,14 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	goruntime "runtime"
 	"strings"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/sirupsen/logrus"
 
 	driversgeneric "github.com/k3s-io/kine/pkg/drivers/generic"
 	"github.com/k3s-io/kine/pkg/endpoint"
@@ -20,10 +22,13 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
 	"k8s.io/apimachinery/pkg/runtime/serializer/json"
+	"k8s.io/apiserver/pkg/features"
 	"k8s.io/apiserver/pkg/registry/generic"
 	genericregistry "k8s.io/apiserver/pkg/registry/generic/registry"
 	"k8s.io/apiserver/pkg/storage/storagebackend"
+	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	"k8s.io/apiserver/pkg/util/flowcontrol/request"
+	zpagesfeatures "k8s.io/component-base/zpages/features"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	serverbuilder "github.com/apoxy-dev/apoxy/pkg/apiserver/server/builder"
@@ -31,6 +36,27 @@ import (
 
 // SQLite auto_vacuum modes: https://www.sqlite.org/pragma.html#pragma_auto_vacuum
 const sqliteAutoVacuumIncremental = 2
+
+// Kine can log the full request when a write fails, even if the client
+// cancels the write. This can expose secrets in the API server log.
+func init() { logrus.AddHook(hideKineValues{}) }
+
+type hideKineValues struct{}
+
+// Protobuf text uses value:"...". A backslash can escape a quote or
+// another backslash. Only an unescaped quote ends the value.
+var kineValue = regexp.MustCompile(`value:\s*"(?:[^"\\]|\\.)*"`)
+
+func (hideKineValues) Levels() []logrus.Level { return logrus.AllLevels }
+
+func (hideKineValues) Fire(entry *logrus.Entry) error {
+	// Other packages can share the standard logrus logger with Kine.
+	// Kine uses "error in put" and "error in txn" for write errors.
+	if strings.HasPrefix(entry.Message, "error in ") {
+		entry.Message = kineValue.ReplaceAllString(entry.Message, "value:hidden")
+	}
+	return nil
+}
 
 // encodeSQLiteConnArgs encodes connection arguments as a query string.
 func encodeSQLiteConnArgs(args map[string]string) string {
@@ -165,11 +191,18 @@ func NewKineStorage(ctx context.Context, dbPath string, connArgs map[string]stri
 		}
 	}
 
-	// Assemble the kine SQLite DSN.
-	dsn := "sqlite://" + dbPath
+	// Kine's default VACUUM copies the entire database at each startup.
+	// We already run incremental vacuum to reclaim space.
+	// Kine checks only the option name, so the value can be empty.
+	// Kine decodes URL escapes in the path. It reads "%20" as a space.
+	// If decoding fails, Kine ignores the error and uses its default file.
+	dsn := dbPath + "?_kine_disable_startup_vacuum="
 	if args := encodeSQLiteConnArgs(connArgs); args != "" {
-		dsn += "?" + args
+		dsn += "&" + args
 	}
+	// Kine also decodes URL escapes in the arguments. It turns "%25" back
+	// into "%", so the SQLite driver receives the original escapes.
+	dsn = "sqlite://" + strings.ReplaceAll(dsn, "%", "%25")
 	slog.Debug("Using SQLite connection", "dsn", dsn)
 
 	tmpDir := os.Getenv("KINE_TMPDIR")
@@ -188,11 +221,35 @@ func NewKineStorage(ctx context.Context, dbPath string, connArgs map[string]stri
 		prometheus.Labels{"kine_listener": filepath.Base(listenerDir)},
 		metrics.Registry,
 	)
+	if err := utilfeature.DefaultMutableFeatureGate.SetFromMap(map[string]bool{
+		// When a streamed list has more items than the limit, Kine counts them
+		// after it reads the page. The header can then report a newer revision.
+		// A watch from that revision misses writes between the read and the count.
+		string(features.EtcdRangeStream): false,
+		// Our default authorizer allows unsafe-delete-ignore-read-errors.
+		// This feature would let callers delete unreadable objects without
+		// admission checks or preconditions.
+		string(features.AllowUnsafeMalformedObjectDeletion): false,
+		// With this feature, Kubernetes can try other verbs first.
+		// Simple auth allows those verbs if a custom authorizer denies only
+		// "impersonate". Kubernetes then skips the "impersonate" check.
+		string(features.ConstrainedImpersonation): false,
+		// Kubernetes grants the system:monitoring role access to /statusz.
+		// With simple auth, our default authorizer would let any caller see
+		// the process start time, uptime, and list of other server paths.
+		string(zpagesfeatures.ComponentStatusz): false,
+	}); err != nil {
+		return nil, endpoint.ETCDConfig{}, fmt.Errorf("disabling Kubernetes features: %w", err)
+	}
 	etcdConfig, err := endpoint.Listen(ctx, endpoint.Config{
 		Endpoint: dsn,
 		Listener: "unix://" + filepath.Join(listenerDir, "kine.sock"),
 		ConnectionPoolConfig: driversgeneric.ConnectionPoolConfig{
-			MaxOpen: goruntime.NumCPU(),
+			// Kine's watch loop keeps one SQL connection for its prepared
+			// statement. If the pool has only one connection, API reads
+			// and writes can time out.
+			// The extra connection leaves one per CPU for API requests.
+			MaxOpen: goruntime.NumCPU() + 1,
 		},
 		MetricsRegisterer: metricsRegisterer,
 		// Default are defined in kine: https://github.com/k3s-io/kine/blob/0dc5b174a18cf13b299a2b597afe0608cd769663/pkg/app/app.go#L27
@@ -202,8 +259,12 @@ func NewKineStorage(ctx context.Context, dbPath string, connArgs map[string]stri
 		CompactTimeout:      5 * time.Second,
 		CompactMinRetain:    1000,
 		CompactBatchSize:    1000,
-		PollBatchSize:       500,
-		LogFormat:           logFormat,
+		// The Kine command sets PollInterval to one second by default.
+		// If we omit it here, endpoint.Listen passes zero to the SQLite
+		// driver and Kine cannot start a watch.
+		PollInterval:  time.Second,
+		PollBatchSize: 500,
+		LogFormat:     logFormat,
 	})
 	if err != nil {
 		return nil, endpoint.ETCDConfig{}, err

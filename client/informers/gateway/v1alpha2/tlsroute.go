@@ -27,16 +27,45 @@ import (
 	versioned "github.com/apoxy-dev/apoxy/client/versioned"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	runtime "k8s.io/apimachinery/pkg/runtime"
+	schema "k8s.io/apimachinery/pkg/runtime/schema"
 	watch "k8s.io/apimachinery/pkg/watch"
 	cache "k8s.io/client-go/tools/cache"
 )
 
 // TLSRouteInformer provides access to a shared informer and lister for
-// TLSRoutes.
+// TLSRoutes. Prefer using the type-safe variant (see [TypedTLSRouteInformer]).
 type TLSRouteInformer interface {
 	Informer() cache.SharedIndexInformer
 	Lister() gatewayv1alpha2.TLSRouteLister
 }
+
+// TypedTLSRouteInformer provides access to a shared informer and lister for
+// TLSRoutes, including the type-safe TypedInformer variant.
+// It is a superset of TLSRouteInformer.
+type TypedTLSRouteInformer interface {
+	Informer() cache.SharedIndexInformer
+	TypedInformer() TLSRouteIndexInformer
+	Lister() gatewayv1alpha2.TLSRouteLister
+}
+
+// TLSRouteIndexInformer is a wrapper around the underlying [cache.SharedIndexInformer]
+// with type-safe variants of several methods.
+type TLSRouteIndexInformer cache.TypedSharedIndexInformer[*apigatewayv1alpha2.TLSRoute]
+
+// TLSRouteHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerFuncs] for TLSRoute.
+type TLSRouteHandlerFuncs = cache.TypedResourceEventHandlerFuncs[*apigatewayv1alpha2.TLSRoute]
+
+// TLSRouteDetailedHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerDetailedFuncs] for TLSRoute.
+type TLSRouteDetailedHandlerFuncs = cache.TypedResourceEventHandlerDetailedFuncs[*apigatewayv1alpha2.TLSRoute]
+
+// TLSRouteFilteringHandler is a specialization of [cache.TypedFilteringResourceEventHandler] for TLSRoute.
+type TLSRouteFilteringHandler = cache.TypedFilteringResourceEventHandler[*apigatewayv1alpha2.TLSRoute]
+
+// TLSRouteIndexers is a specialization of [cache.TypedIndexers] for TLSRoute.
+type TLSRouteIndexers = cache.TypedIndexers[*apigatewayv1alpha2.TLSRoute]
+
+// DeletedTLSRoute is a specialization of [cache.DeletedObject] for TLSRoute.
+type DeletedTLSRoute = cache.DeletedObject[*apigatewayv1alpha2.TLSRoute]
 
 type tLSRouteInformer struct {
 	factory          internalinterfaces.SharedInformerFactory
@@ -46,55 +75,132 @@ type tLSRouteInformer struct {
 // NewTLSRouteInformer constructs a new informer for TLSRoute type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedTLSRouteInformer]).
 func NewTLSRouteInformer(client versioned.Interface, resyncPeriod time.Duration, indexers cache.Indexers) cache.SharedIndexInformer {
-	return NewFilteredTLSRouteInformer(client, resyncPeriod, indexers, nil)
+	return NewTLSRouteInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers})
+}
+
+// NewTypedTLSRouteInformer constructs a new informer for TLSRoute type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedTLSRouteInformer(client versioned.Interface, resyncPeriod time.Duration, indexers TLSRouteIndexers) TLSRouteIndexInformer {
+	return NewTypedTLSRouteInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers)})
 }
 
 // NewFilteredTLSRouteInformer constructs a new informer for TLSRoute type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedFilteredTLSRouteInformer]).
 func NewFilteredTLSRouteInformer(client versioned.Interface, resyncPeriod time.Duration, indexers cache.Indexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) cache.SharedIndexInformer {
-	return cache.NewSharedIndexInformer(
+	return NewTypedTLSRouteInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers, TweakListOptions: tweakListOptions})
+}
+
+// NewTypedFilteredTLSRouteInformer constructs a new informer for TLSRoute type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedFilteredTLSRouteInformer(client versioned.Interface, resyncPeriod time.Duration, indexers TLSRouteIndexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) TLSRouteIndexInformer {
+	return NewTypedTLSRouteInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers), TweakListOptions: tweakListOptions})
+}
+
+// NewTLSRouteInformerWithOptions constructs a new informer for TLSRoute type with additional options.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedTLSRouteInformerWithOptions]).
+func NewTLSRouteInformerWithOptions(client versioned.Interface, options internalinterfaces.InformerOptions) cache.SharedIndexInformer {
+	return NewTypedTLSRouteInformerWithOptions(client, options)
+}
+
+// NewTypedTLSRouteInformerWithOptions constructs a new informer for TLSRoute type with additional options.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedTLSRouteInformerWithOptions(client versioned.Interface, options internalinterfaces.InformerOptions) TLSRouteIndexInformer {
+	gvr := schema.GroupVersionResource{Group: "gateway.apoxy.dev", Version: "v1alpha2", Resource: "tlsroutes"}
+	identifier := options.InformerName.WithResource(gvr)
+	tweakListOptions := options.TweakListOptions
+	return cache.NewTypedSharedIndexInformer[*apigatewayv1alpha2.TLSRoute](cache.NewSharedIndexInformerWithOptions(
 		cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
-			ListFunc: func(options v1.ListOptions) (runtime.Object, error) {
+			ListFunc: func(opts v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.GatewayV1alpha2().TLSRoutes().List(context.Background(), options)
+				return client.GatewayV1alpha2().TLSRoutes().List(context.Background(), opts)
 			},
-			WatchFunc: func(options v1.ListOptions) (watch.Interface, error) {
+			WatchFunc: func(opts v1.ListOptions) (watch.Interface, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.GatewayV1alpha2().TLSRoutes().Watch(context.Background(), options)
+				return client.GatewayV1alpha2().TLSRoutes().Watch(context.Background(), opts)
 			},
-			ListWithContextFunc: func(ctx context.Context, options v1.ListOptions) (runtime.Object, error) {
+			ListWithContextFunc: func(ctx context.Context, opts v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.GatewayV1alpha2().TLSRoutes().List(ctx, options)
+				return client.GatewayV1alpha2().TLSRoutes().List(ctx, opts)
 			},
-			WatchFuncWithContext: func(ctx context.Context, options v1.ListOptions) (watch.Interface, error) {
+			WatchFuncWithContext: func(ctx context.Context, opts v1.ListOptions) (watch.Interface, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.GatewayV1alpha2().TLSRoutes().Watch(ctx, options)
+				return client.GatewayV1alpha2().TLSRoutes().Watch(ctx, opts)
 			},
 		}, client),
 		&apigatewayv1alpha2.TLSRoute{},
-		resyncPeriod,
-		indexers,
-	)
+		cache.SharedIndexInformerOptions{
+			ResyncPeriod: options.ResyncPeriod,
+			Indexers:     options.Indexers,
+			Identifier:   identifier,
+		},
+	))
 }
 
 func (f *tLSRouteInformer) defaultInformer(client versioned.Interface, resyncPeriod time.Duration) cache.SharedIndexInformer {
-	return NewFilteredTLSRouteInformer(client, resyncPeriod, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, f.tweakListOptions)
+	return NewTypedTLSRouteInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, InformerName: f.factory.InformerName(), TweakListOptions: f.tweakListOptions})
 }
 
 func (f *tLSRouteInformer) Informer() cache.SharedIndexInformer {
-	return f.factory.InformerFor(&apigatewayv1alpha2.TLSRoute{}, f.defaultInformer)
+	return f.TypedInformer()
+}
+
+func (f *tLSRouteInformer) TypedInformer() TLSRouteIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apigatewayv1alpha2.TLSRoute](f.factory.InformerFor(&apigatewayv1alpha2.TLSRoute{}, f.defaultInformer))
 }
 
 func (f *tLSRouteInformer) Lister() gatewayv1alpha2.TLSRouteLister {
 	return gatewayv1alpha2.NewTLSRouteLister(f.Informer().GetIndexer())
+}
+
+// ToTypedTLSRouteInformer converts an untyped informer into a TypedTLSRouteInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *TLSRoute. If that is not the case, calling type-safe methods of the returned
+// TypedTLSRouteInformer leads to runtime panics. A safer alternative is to pass
+// around a TypedTLSRouteInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToTypedTLSRouteInformer(informer TLSRouteInformer) TypedTLSRouteInformer {
+	if informer, ok := informer.(TypedTLSRouteInformer); ok {
+		return informer
+	}
+	return &tLSRouteTypedInformerAdapter{informer}
+}
+
+type tLSRouteTypedInformerAdapter struct {
+	TLSRouteInformer
+}
+
+func (a *tLSRouteTypedInformerAdapter) TypedInformer() TLSRouteIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apigatewayv1alpha2.TLSRoute](a.Informer())
+}
+
+// ToTLSRouteIndexInformer converts an untyped informer into a TLSRouteIndexInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *TLSRoute. If that is not the case, calling type-safe methods of the returned
+// TLSRouteIndexInformer leads to runtime panics. A safer alternative is to pass
+// around a TLSRouteIndexInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToTLSRouteIndexInformer(informer cache.SharedIndexInformer) TLSRouteIndexInformer {
+	if informer, ok := informer.(TLSRouteIndexInformer); ok {
+		return informer
+	}
+	return cache.NewTypedSharedIndexInformer[*apigatewayv1alpha2.TLSRoute](informer)
 }

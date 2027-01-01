@@ -24,7 +24,7 @@ import (
 // Interface provides access to all the informers in this group version.
 type Interface interface {
 	// RateLimits returns a RateLimitInformer.
-	RateLimits() RateLimitInformer
+	RateLimits() TypedRateLimitInformer
 }
 
 type version struct {
@@ -38,7 +38,7 @@ func New(f internalinterfaces.SharedInformerFactory, namespace string, tweakList
 	return &version{factory: f, namespace: namespace, tweakListOptions: tweakListOptions}
 }
 
-// RateLimits returns a RateLimitInformer.
-func (v *version) RateLimits() RateLimitInformer {
+// RateLimits returns a TypedRateLimitInformer.
+func (v *version) RateLimits() TypedRateLimitInformer {
 	return &rateLimitInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }

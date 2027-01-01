@@ -17,7 +17,7 @@ import (
 // TestAPIServerIntegrationServerSideApply detects schema lookup errors
 // that the API server can ignore on Create.
 func TestAPIServerIntegrationServerSideApply(t *testing.T) {
-	srv := startTestServer(t, WithResource(&corev1alpha2.Proxy{}), WithResource(&gatewayv1.Gateway{}))
+	srv := startTestServer(t, WithResource(&corev1alpha2.Proxy{}), WithResource(&gatewayv1.Gateway{}), WithResource(&gatewayv1.HTTPRoute{}))
 	t.Cleanup(srv.cancel)
 
 	client, err := dynamic.NewForConfig(NewClientConfig(WithClientHost(srv.addr)))
@@ -55,6 +55,18 @@ func TestAPIServerIntegrationServerSideApply(t *testing.T) {
 			want: map[string]any{
 				"gatewayClassName": "a",
 				"listeners":        []any{listener("http", 80, "HTTP"), listener("https", 443, "HTTPS")},
+			},
+		},
+		{
+			name:     "kind with a required gateway-api status field",
+			gvr:      gatewayv1.SchemeGroupVersion.WithResource("httproutes"),
+			kind:     "HTTPRoute",
+			first:    map[string]any{"hostnames": []any{"a.example.com"}},
+			second:   map[string]any{"parentRefs": []any{map[string]any{"name": "gw"}}},
+			conflict: map[string]any{"hostnames": []any{"b.example.com"}},
+			want: map[string]any{
+				"hostnames":  []any{"a.example.com"},
+				"parentRefs": []any{map[string]any{"name": "gw"}},
 			},
 		},
 	}

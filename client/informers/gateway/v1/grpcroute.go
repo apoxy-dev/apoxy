@@ -27,16 +27,45 @@ import (
 	versioned "github.com/apoxy-dev/apoxy/client/versioned"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	runtime "k8s.io/apimachinery/pkg/runtime"
+	schema "k8s.io/apimachinery/pkg/runtime/schema"
 	watch "k8s.io/apimachinery/pkg/watch"
 	cache "k8s.io/client-go/tools/cache"
 )
 
 // GRPCRouteInformer provides access to a shared informer and lister for
-// GRPCRoutes.
+// GRPCRoutes. Prefer using the type-safe variant (see [TypedGRPCRouteInformer]).
 type GRPCRouteInformer interface {
 	Informer() cache.SharedIndexInformer
 	Lister() gatewayv1.GRPCRouteLister
 }
+
+// TypedGRPCRouteInformer provides access to a shared informer and lister for
+// GRPCRoutes, including the type-safe TypedInformer variant.
+// It is a superset of GRPCRouteInformer.
+type TypedGRPCRouteInformer interface {
+	Informer() cache.SharedIndexInformer
+	TypedInformer() GRPCRouteIndexInformer
+	Lister() gatewayv1.GRPCRouteLister
+}
+
+// GRPCRouteIndexInformer is a wrapper around the underlying [cache.SharedIndexInformer]
+// with type-safe variants of several methods.
+type GRPCRouteIndexInformer cache.TypedSharedIndexInformer[*apigatewayv1.GRPCRoute]
+
+// GRPCRouteHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerFuncs] for GRPCRoute.
+type GRPCRouteHandlerFuncs = cache.TypedResourceEventHandlerFuncs[*apigatewayv1.GRPCRoute]
+
+// GRPCRouteDetailedHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerDetailedFuncs] for GRPCRoute.
+type GRPCRouteDetailedHandlerFuncs = cache.TypedResourceEventHandlerDetailedFuncs[*apigatewayv1.GRPCRoute]
+
+// GRPCRouteFilteringHandler is a specialization of [cache.TypedFilteringResourceEventHandler] for GRPCRoute.
+type GRPCRouteFilteringHandler = cache.TypedFilteringResourceEventHandler[*apigatewayv1.GRPCRoute]
+
+// GRPCRouteIndexers is a specialization of [cache.TypedIndexers] for GRPCRoute.
+type GRPCRouteIndexers = cache.TypedIndexers[*apigatewayv1.GRPCRoute]
+
+// DeletedGRPCRoute is a specialization of [cache.DeletedObject] for GRPCRoute.
+type DeletedGRPCRoute = cache.DeletedObject[*apigatewayv1.GRPCRoute]
 
 type gRPCRouteInformer struct {
 	factory          internalinterfaces.SharedInformerFactory
@@ -46,55 +75,132 @@ type gRPCRouteInformer struct {
 // NewGRPCRouteInformer constructs a new informer for GRPCRoute type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedGRPCRouteInformer]).
 func NewGRPCRouteInformer(client versioned.Interface, resyncPeriod time.Duration, indexers cache.Indexers) cache.SharedIndexInformer {
-	return NewFilteredGRPCRouteInformer(client, resyncPeriod, indexers, nil)
+	return NewGRPCRouteInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers})
+}
+
+// NewTypedGRPCRouteInformer constructs a new informer for GRPCRoute type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedGRPCRouteInformer(client versioned.Interface, resyncPeriod time.Duration, indexers GRPCRouteIndexers) GRPCRouteIndexInformer {
+	return NewTypedGRPCRouteInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers)})
 }
 
 // NewFilteredGRPCRouteInformer constructs a new informer for GRPCRoute type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedFilteredGRPCRouteInformer]).
 func NewFilteredGRPCRouteInformer(client versioned.Interface, resyncPeriod time.Duration, indexers cache.Indexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) cache.SharedIndexInformer {
-	return cache.NewSharedIndexInformer(
+	return NewTypedGRPCRouteInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers, TweakListOptions: tweakListOptions})
+}
+
+// NewTypedFilteredGRPCRouteInformer constructs a new informer for GRPCRoute type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedFilteredGRPCRouteInformer(client versioned.Interface, resyncPeriod time.Duration, indexers GRPCRouteIndexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) GRPCRouteIndexInformer {
+	return NewTypedGRPCRouteInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers), TweakListOptions: tweakListOptions})
+}
+
+// NewGRPCRouteInformerWithOptions constructs a new informer for GRPCRoute type with additional options.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedGRPCRouteInformerWithOptions]).
+func NewGRPCRouteInformerWithOptions(client versioned.Interface, options internalinterfaces.InformerOptions) cache.SharedIndexInformer {
+	return NewTypedGRPCRouteInformerWithOptions(client, options)
+}
+
+// NewTypedGRPCRouteInformerWithOptions constructs a new informer for GRPCRoute type with additional options.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedGRPCRouteInformerWithOptions(client versioned.Interface, options internalinterfaces.InformerOptions) GRPCRouteIndexInformer {
+	gvr := schema.GroupVersionResource{Group: "gateway.apoxy.dev", Version: "v1", Resource: "grpcroutes"}
+	identifier := options.InformerName.WithResource(gvr)
+	tweakListOptions := options.TweakListOptions
+	return cache.NewTypedSharedIndexInformer[*apigatewayv1.GRPCRoute](cache.NewSharedIndexInformerWithOptions(
 		cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
-			ListFunc: func(options metav1.ListOptions) (runtime.Object, error) {
+			ListFunc: func(opts metav1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.GatewayV1().GRPCRoutes().List(context.Background(), options)
+				return client.GatewayV1().GRPCRoutes().List(context.Background(), opts)
 			},
-			WatchFunc: func(options metav1.ListOptions) (watch.Interface, error) {
+			WatchFunc: func(opts metav1.ListOptions) (watch.Interface, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.GatewayV1().GRPCRoutes().Watch(context.Background(), options)
+				return client.GatewayV1().GRPCRoutes().Watch(context.Background(), opts)
 			},
-			ListWithContextFunc: func(ctx context.Context, options metav1.ListOptions) (runtime.Object, error) {
+			ListWithContextFunc: func(ctx context.Context, opts metav1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.GatewayV1().GRPCRoutes().List(ctx, options)
+				return client.GatewayV1().GRPCRoutes().List(ctx, opts)
 			},
-			WatchFuncWithContext: func(ctx context.Context, options metav1.ListOptions) (watch.Interface, error) {
+			WatchFuncWithContext: func(ctx context.Context, opts metav1.ListOptions) (watch.Interface, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.GatewayV1().GRPCRoutes().Watch(ctx, options)
+				return client.GatewayV1().GRPCRoutes().Watch(ctx, opts)
 			},
 		}, client),
 		&apigatewayv1.GRPCRoute{},
-		resyncPeriod,
-		indexers,
-	)
+		cache.SharedIndexInformerOptions{
+			ResyncPeriod: options.ResyncPeriod,
+			Indexers:     options.Indexers,
+			Identifier:   identifier,
+		},
+	))
 }
 
 func (f *gRPCRouteInformer) defaultInformer(client versioned.Interface, resyncPeriod time.Duration) cache.SharedIndexInformer {
-	return NewFilteredGRPCRouteInformer(client, resyncPeriod, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, f.tweakListOptions)
+	return NewTypedGRPCRouteInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, InformerName: f.factory.InformerName(), TweakListOptions: f.tweakListOptions})
 }
 
 func (f *gRPCRouteInformer) Informer() cache.SharedIndexInformer {
-	return f.factory.InformerFor(&apigatewayv1.GRPCRoute{}, f.defaultInformer)
+	return f.TypedInformer()
+}
+
+func (f *gRPCRouteInformer) TypedInformer() GRPCRouteIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apigatewayv1.GRPCRoute](f.factory.InformerFor(&apigatewayv1.GRPCRoute{}, f.defaultInformer))
 }
 
 func (f *gRPCRouteInformer) Lister() gatewayv1.GRPCRouteLister {
 	return gatewayv1.NewGRPCRouteLister(f.Informer().GetIndexer())
+}
+
+// ToTypedGRPCRouteInformer converts an untyped informer into a TypedGRPCRouteInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *GRPCRoute. If that is not the case, calling type-safe methods of the returned
+// TypedGRPCRouteInformer leads to runtime panics. A safer alternative is to pass
+// around a TypedGRPCRouteInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToTypedGRPCRouteInformer(informer GRPCRouteInformer) TypedGRPCRouteInformer {
+	if informer, ok := informer.(TypedGRPCRouteInformer); ok {
+		return informer
+	}
+	return &gRPCRouteTypedInformerAdapter{informer}
+}
+
+type gRPCRouteTypedInformerAdapter struct {
+	GRPCRouteInformer
+}
+
+func (a *gRPCRouteTypedInformerAdapter) TypedInformer() GRPCRouteIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apigatewayv1.GRPCRoute](a.Informer())
+}
+
+// ToGRPCRouteIndexInformer converts an untyped informer into a GRPCRouteIndexInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *GRPCRoute. If that is not the case, calling type-safe methods of the returned
+// GRPCRouteIndexInformer leads to runtime panics. A safer alternative is to pass
+// around a GRPCRouteIndexInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToGRPCRouteIndexInformer(informer cache.SharedIndexInformer) GRPCRouteIndexInformer {
+	if informer, ok := informer.(GRPCRouteIndexInformer); ok {
+		return informer
+	}
+	return cache.NewTypedSharedIndexInformer[*apigatewayv1.GRPCRoute](informer)
 }

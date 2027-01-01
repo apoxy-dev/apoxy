@@ -24,13 +24,13 @@ import (
 // Interface provides access to all the informers in this group version.
 type Interface interface {
 	// Backends returns a BackendInformer.
-	Backends() BackendInformer
+	Backends() TypedBackendInformer
 	// CloudMonitoringIntegrations returns a CloudMonitoringIntegrationInformer.
-	CloudMonitoringIntegrations() CloudMonitoringIntegrationInformer
+	CloudMonitoringIntegrations() TypedCloudMonitoringIntegrationInformer
 	// DomainZones returns a DomainZoneInformer.
-	DomainZones() DomainZoneInformer
+	DomainZones() TypedDomainZoneInformer
 	// Proxies returns a ProxyInformer.
-	Proxies() ProxyInformer
+	Proxies() TypedProxyInformer
 }
 
 type version struct {
@@ -44,22 +44,22 @@ func New(f internalinterfaces.SharedInformerFactory, namespace string, tweakList
 	return &version{factory: f, namespace: namespace, tweakListOptions: tweakListOptions}
 }
 
-// Backends returns a BackendInformer.
-func (v *version) Backends() BackendInformer {
+// Backends returns a TypedBackendInformer.
+func (v *version) Backends() TypedBackendInformer {
 	return &backendInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
-// CloudMonitoringIntegrations returns a CloudMonitoringIntegrationInformer.
-func (v *version) CloudMonitoringIntegrations() CloudMonitoringIntegrationInformer {
+// CloudMonitoringIntegrations returns a TypedCloudMonitoringIntegrationInformer.
+func (v *version) CloudMonitoringIntegrations() TypedCloudMonitoringIntegrationInformer {
 	return &cloudMonitoringIntegrationInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
-// DomainZones returns a DomainZoneInformer.
-func (v *version) DomainZones() DomainZoneInformer {
+// DomainZones returns a TypedDomainZoneInformer.
+func (v *version) DomainZones() TypedDomainZoneInformer {
 	return &domainZoneInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
-// Proxies returns a ProxyInformer.
-func (v *version) Proxies() ProxyInformer {
+// Proxies returns a TypedProxyInformer.
+func (v *version) Proxies() TypedProxyInformer {
 	return &proxyInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }

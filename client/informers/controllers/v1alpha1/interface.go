@@ -24,7 +24,7 @@ import (
 // Interface provides access to all the informers in this group version.
 type Interface interface {
 	// Proxies returns a ProxyInformer.
-	Proxies() ProxyInformer
+	Proxies() TypedProxyInformer
 }
 
 type version struct {
@@ -38,7 +38,7 @@ func New(f internalinterfaces.SharedInformerFactory, namespace string, tweakList
 	return &version{factory: f, namespace: namespace, tweakListOptions: tweakListOptions}
 }
 
-// Proxies returns a ProxyInformer.
-func (v *version) Proxies() ProxyInformer {
+// Proxies returns a TypedProxyInformer.
+func (v *version) Proxies() TypedProxyInformer {
 	return &proxyInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }

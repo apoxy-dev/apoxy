@@ -76,7 +76,7 @@ func (p *TLSRoute) GetStatus() resource.StatusSubResource {
 }
 
 type TLSRouteStatus struct {
-	gwapiv1alpha2.TLSRouteStatus
+	gwapiv1alpha2.TLSRouteStatus `json:",inline"`
 }
 
 var _ resource.StatusSubResource = &TLSRouteStatus{}
@@ -165,7 +165,7 @@ func (p *TCPRoute) GetStatus() resource.StatusSubResource {
 }
 
 type TCPRouteStatus struct {
-	gwapiv1alpha2.TCPRouteStatus
+	gwapiv1alpha2.TCPRouteStatus `json:",inline"`
 }
 
 var _ resource.StatusSubResource = &TCPRouteStatus{}
@@ -254,7 +254,7 @@ func (p *UDPRoute) GetStatus() resource.StatusSubResource {
 }
 
 type UDPRouteStatus struct {
-	gwapiv1alpha2.UDPRouteStatus
+	gwapiv1alpha2.UDPRouteStatus `json:",inline"`
 }
 
 var _ resource.StatusSubResource = &UDPRouteStatus{}

@@ -27,16 +27,45 @@ import (
 	versioned "github.com/apoxy-dev/apoxy/client/versioned"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	runtime "k8s.io/apimachinery/pkg/runtime"
+	schema "k8s.io/apimachinery/pkg/runtime/schema"
 	watch "k8s.io/apimachinery/pkg/watch"
 	cache "k8s.io/client-go/tools/cache"
 )
 
 // DomainRecordInformer provides access to a shared informer and lister for
-// DomainRecords.
+// DomainRecords. Prefer using the type-safe variant (see [TypedDomainRecordInformer]).
 type DomainRecordInformer interface {
 	Informer() cache.SharedIndexInformer
 	Lister() corev1alpha3.DomainRecordLister
 }
+
+// TypedDomainRecordInformer provides access to a shared informer and lister for
+// DomainRecords, including the type-safe TypedInformer variant.
+// It is a superset of DomainRecordInformer.
+type TypedDomainRecordInformer interface {
+	Informer() cache.SharedIndexInformer
+	TypedInformer() DomainRecordIndexInformer
+	Lister() corev1alpha3.DomainRecordLister
+}
+
+// DomainRecordIndexInformer is a wrapper around the underlying [cache.SharedIndexInformer]
+// with type-safe variants of several methods.
+type DomainRecordIndexInformer cache.TypedSharedIndexInformer[*apicorev1alpha3.DomainRecord]
+
+// DomainRecordHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerFuncs] for DomainRecord.
+type DomainRecordHandlerFuncs = cache.TypedResourceEventHandlerFuncs[*apicorev1alpha3.DomainRecord]
+
+// DomainRecordDetailedHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerDetailedFuncs] for DomainRecord.
+type DomainRecordDetailedHandlerFuncs = cache.TypedResourceEventHandlerDetailedFuncs[*apicorev1alpha3.DomainRecord]
+
+// DomainRecordFilteringHandler is a specialization of [cache.TypedFilteringResourceEventHandler] for DomainRecord.
+type DomainRecordFilteringHandler = cache.TypedFilteringResourceEventHandler[*apicorev1alpha3.DomainRecord]
+
+// DomainRecordIndexers is a specialization of [cache.TypedIndexers] for DomainRecord.
+type DomainRecordIndexers = cache.TypedIndexers[*apicorev1alpha3.DomainRecord]
+
+// DeletedDomainRecord is a specialization of [cache.DeletedObject] for DomainRecord.
+type DeletedDomainRecord = cache.DeletedObject[*apicorev1alpha3.DomainRecord]
 
 type domainRecordInformer struct {
 	factory          internalinterfaces.SharedInformerFactory
@@ -46,55 +75,132 @@ type domainRecordInformer struct {
 // NewDomainRecordInformer constructs a new informer for DomainRecord type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedDomainRecordInformer]).
 func NewDomainRecordInformer(client versioned.Interface, resyncPeriod time.Duration, indexers cache.Indexers) cache.SharedIndexInformer {
-	return NewFilteredDomainRecordInformer(client, resyncPeriod, indexers, nil)
+	return NewDomainRecordInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers})
+}
+
+// NewTypedDomainRecordInformer constructs a new informer for DomainRecord type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedDomainRecordInformer(client versioned.Interface, resyncPeriod time.Duration, indexers DomainRecordIndexers) DomainRecordIndexInformer {
+	return NewTypedDomainRecordInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers)})
 }
 
 // NewFilteredDomainRecordInformer constructs a new informer for DomainRecord type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedFilteredDomainRecordInformer]).
 func NewFilteredDomainRecordInformer(client versioned.Interface, resyncPeriod time.Duration, indexers cache.Indexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) cache.SharedIndexInformer {
-	return cache.NewSharedIndexInformer(
+	return NewTypedDomainRecordInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers, TweakListOptions: tweakListOptions})
+}
+
+// NewTypedFilteredDomainRecordInformer constructs a new informer for DomainRecord type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedFilteredDomainRecordInformer(client versioned.Interface, resyncPeriod time.Duration, indexers DomainRecordIndexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) DomainRecordIndexInformer {
+	return NewTypedDomainRecordInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers), TweakListOptions: tweakListOptions})
+}
+
+// NewDomainRecordInformerWithOptions constructs a new informer for DomainRecord type with additional options.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedDomainRecordInformerWithOptions]).
+func NewDomainRecordInformerWithOptions(client versioned.Interface, options internalinterfaces.InformerOptions) cache.SharedIndexInformer {
+	return NewTypedDomainRecordInformerWithOptions(client, options)
+}
+
+// NewTypedDomainRecordInformerWithOptions constructs a new informer for DomainRecord type with additional options.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedDomainRecordInformerWithOptions(client versioned.Interface, options internalinterfaces.InformerOptions) DomainRecordIndexInformer {
+	gvr := schema.GroupVersionResource{Group: "core.apoxy.dev", Version: "v1alpha3", Resource: "domainrecords"}
+	identifier := options.InformerName.WithResource(gvr)
+	tweakListOptions := options.TweakListOptions
+	return cache.NewTypedSharedIndexInformer[*apicorev1alpha3.DomainRecord](cache.NewSharedIndexInformerWithOptions(
 		cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
-			ListFunc: func(options v1.ListOptions) (runtime.Object, error) {
+			ListFunc: func(opts v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.CoreV1alpha3().DomainRecords().List(context.Background(), options)
+				return client.CoreV1alpha3().DomainRecords().List(context.Background(), opts)
 			},
-			WatchFunc: func(options v1.ListOptions) (watch.Interface, error) {
+			WatchFunc: func(opts v1.ListOptions) (watch.Interface, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.CoreV1alpha3().DomainRecords().Watch(context.Background(), options)
+				return client.CoreV1alpha3().DomainRecords().Watch(context.Background(), opts)
 			},
-			ListWithContextFunc: func(ctx context.Context, options v1.ListOptions) (runtime.Object, error) {
+			ListWithContextFunc: func(ctx context.Context, opts v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.CoreV1alpha3().DomainRecords().List(ctx, options)
+				return client.CoreV1alpha3().DomainRecords().List(ctx, opts)
 			},
-			WatchFuncWithContext: func(ctx context.Context, options v1.ListOptions) (watch.Interface, error) {
+			WatchFuncWithContext: func(ctx context.Context, opts v1.ListOptions) (watch.Interface, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.CoreV1alpha3().DomainRecords().Watch(ctx, options)
+				return client.CoreV1alpha3().DomainRecords().Watch(ctx, opts)
 			},
 		}, client),
 		&apicorev1alpha3.DomainRecord{},
-		resyncPeriod,
-		indexers,
-	)
+		cache.SharedIndexInformerOptions{
+			ResyncPeriod: options.ResyncPeriod,
+			Indexers:     options.Indexers,
+			Identifier:   identifier,
+		},
+	))
 }
 
 func (f *domainRecordInformer) defaultInformer(client versioned.Interface, resyncPeriod time.Duration) cache.SharedIndexInformer {
-	return NewFilteredDomainRecordInformer(client, resyncPeriod, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, f.tweakListOptions)
+	return NewTypedDomainRecordInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, InformerName: f.factory.InformerName(), TweakListOptions: f.tweakListOptions})
 }
 
 func (f *domainRecordInformer) Informer() cache.SharedIndexInformer {
-	return f.factory.InformerFor(&apicorev1alpha3.DomainRecord{}, f.defaultInformer)
+	return f.TypedInformer()
+}
+
+func (f *domainRecordInformer) TypedInformer() DomainRecordIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apicorev1alpha3.DomainRecord](f.factory.InformerFor(&apicorev1alpha3.DomainRecord{}, f.defaultInformer))
 }
 
 func (f *domainRecordInformer) Lister() corev1alpha3.DomainRecordLister {
 	return corev1alpha3.NewDomainRecordLister(f.Informer().GetIndexer())
+}
+
+// ToTypedDomainRecordInformer converts an untyped informer into a TypedDomainRecordInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *DomainRecord. If that is not the case, calling type-safe methods of the returned
+// TypedDomainRecordInformer leads to runtime panics. A safer alternative is to pass
+// around a TypedDomainRecordInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToTypedDomainRecordInformer(informer DomainRecordInformer) TypedDomainRecordInformer {
+	if informer, ok := informer.(TypedDomainRecordInformer); ok {
+		return informer
+	}
+	return &domainRecordTypedInformerAdapter{informer}
+}
+
+type domainRecordTypedInformerAdapter struct {
+	DomainRecordInformer
+}
+
+func (a *domainRecordTypedInformerAdapter) TypedInformer() DomainRecordIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apicorev1alpha3.DomainRecord](a.Informer())
+}
+
+// ToDomainRecordIndexInformer converts an untyped informer into a DomainRecordIndexInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *DomainRecord. If that is not the case, calling type-safe methods of the returned
+// DomainRecordIndexInformer leads to runtime panics. A safer alternative is to pass
+// around a DomainRecordIndexInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToDomainRecordIndexInformer(informer cache.SharedIndexInformer) DomainRecordIndexInformer {
+	if informer, ok := informer.(DomainRecordIndexInformer); ok {
+		return informer
+	}
+	return cache.NewTypedSharedIndexInformer[*apicorev1alpha3.DomainRecord](informer)
 }

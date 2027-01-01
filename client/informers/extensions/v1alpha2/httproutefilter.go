@@ -27,16 +27,45 @@ import (
 	versioned "github.com/apoxy-dev/apoxy/client/versioned"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	runtime "k8s.io/apimachinery/pkg/runtime"
+	schema "k8s.io/apimachinery/pkg/runtime/schema"
 	watch "k8s.io/apimachinery/pkg/watch"
 	cache "k8s.io/client-go/tools/cache"
 )
 
 // HTTPRouteFilterInformer provides access to a shared informer and lister for
-// HTTPRouteFilters.
+// HTTPRouteFilters. Prefer using the type-safe variant (see [TypedHTTPRouteFilterInformer]).
 type HTTPRouteFilterInformer interface {
 	Informer() cache.SharedIndexInformer
 	Lister() extensionsv1alpha2.HTTPRouteFilterLister
 }
+
+// TypedHTTPRouteFilterInformer provides access to a shared informer and lister for
+// HTTPRouteFilters, including the type-safe TypedInformer variant.
+// It is a superset of HTTPRouteFilterInformer.
+type TypedHTTPRouteFilterInformer interface {
+	Informer() cache.SharedIndexInformer
+	TypedInformer() HTTPRouteFilterIndexInformer
+	Lister() extensionsv1alpha2.HTTPRouteFilterLister
+}
+
+// HTTPRouteFilterIndexInformer is a wrapper around the underlying [cache.SharedIndexInformer]
+// with type-safe variants of several methods.
+type HTTPRouteFilterIndexInformer cache.TypedSharedIndexInformer[*apiextensionsv1alpha2.HTTPRouteFilter]
+
+// HTTPRouteFilterHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerFuncs] for HTTPRouteFilter.
+type HTTPRouteFilterHandlerFuncs = cache.TypedResourceEventHandlerFuncs[*apiextensionsv1alpha2.HTTPRouteFilter]
+
+// HTTPRouteFilterDetailedHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerDetailedFuncs] for HTTPRouteFilter.
+type HTTPRouteFilterDetailedHandlerFuncs = cache.TypedResourceEventHandlerDetailedFuncs[*apiextensionsv1alpha2.HTTPRouteFilter]
+
+// HTTPRouteFilterFilteringHandler is a specialization of [cache.TypedFilteringResourceEventHandler] for HTTPRouteFilter.
+type HTTPRouteFilterFilteringHandler = cache.TypedFilteringResourceEventHandler[*apiextensionsv1alpha2.HTTPRouteFilter]
+
+// HTTPRouteFilterIndexers is a specialization of [cache.TypedIndexers] for HTTPRouteFilter.
+type HTTPRouteFilterIndexers = cache.TypedIndexers[*apiextensionsv1alpha2.HTTPRouteFilter]
+
+// DeletedHTTPRouteFilter is a specialization of [cache.DeletedObject] for HTTPRouteFilter.
+type DeletedHTTPRouteFilter = cache.DeletedObject[*apiextensionsv1alpha2.HTTPRouteFilter]
 
 type hTTPRouteFilterInformer struct {
 	factory          internalinterfaces.SharedInformerFactory
@@ -46,55 +75,132 @@ type hTTPRouteFilterInformer struct {
 // NewHTTPRouteFilterInformer constructs a new informer for HTTPRouteFilter type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedHTTPRouteFilterInformer]).
 func NewHTTPRouteFilterInformer(client versioned.Interface, resyncPeriod time.Duration, indexers cache.Indexers) cache.SharedIndexInformer {
-	return NewFilteredHTTPRouteFilterInformer(client, resyncPeriod, indexers, nil)
+	return NewHTTPRouteFilterInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers})
+}
+
+// NewTypedHTTPRouteFilterInformer constructs a new informer for HTTPRouteFilter type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedHTTPRouteFilterInformer(client versioned.Interface, resyncPeriod time.Duration, indexers HTTPRouteFilterIndexers) HTTPRouteFilterIndexInformer {
+	return NewTypedHTTPRouteFilterInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers)})
 }
 
 // NewFilteredHTTPRouteFilterInformer constructs a new informer for HTTPRouteFilter type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedFilteredHTTPRouteFilterInformer]).
 func NewFilteredHTTPRouteFilterInformer(client versioned.Interface, resyncPeriod time.Duration, indexers cache.Indexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) cache.SharedIndexInformer {
-	return cache.NewSharedIndexInformer(
+	return NewTypedHTTPRouteFilterInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers, TweakListOptions: tweakListOptions})
+}
+
+// NewTypedFilteredHTTPRouteFilterInformer constructs a new informer for HTTPRouteFilter type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedFilteredHTTPRouteFilterInformer(client versioned.Interface, resyncPeriod time.Duration, indexers HTTPRouteFilterIndexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) HTTPRouteFilterIndexInformer {
+	return NewTypedHTTPRouteFilterInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers), TweakListOptions: tweakListOptions})
+}
+
+// NewHTTPRouteFilterInformerWithOptions constructs a new informer for HTTPRouteFilter type with additional options.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedHTTPRouteFilterInformerWithOptions]).
+func NewHTTPRouteFilterInformerWithOptions(client versioned.Interface, options internalinterfaces.InformerOptions) cache.SharedIndexInformer {
+	return NewTypedHTTPRouteFilterInformerWithOptions(client, options)
+}
+
+// NewTypedHTTPRouteFilterInformerWithOptions constructs a new informer for HTTPRouteFilter type with additional options.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedHTTPRouteFilterInformerWithOptions(client versioned.Interface, options internalinterfaces.InformerOptions) HTTPRouteFilterIndexInformer {
+	gvr := schema.GroupVersionResource{Group: "extensions.apoxy.dev", Version: "v1alpha2", Resource: "httproutefilters"}
+	identifier := options.InformerName.WithResource(gvr)
+	tweakListOptions := options.TweakListOptions
+	return cache.NewTypedSharedIndexInformer[*apiextensionsv1alpha2.HTTPRouteFilter](cache.NewSharedIndexInformerWithOptions(
 		cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
-			ListFunc: func(options v1.ListOptions) (runtime.Object, error) {
+			ListFunc: func(opts v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.ExtensionsV1alpha2().HTTPRouteFilters().List(context.Background(), options)
+				return client.ExtensionsV1alpha2().HTTPRouteFilters().List(context.Background(), opts)
 			},
-			WatchFunc: func(options v1.ListOptions) (watch.Interface, error) {
+			WatchFunc: func(opts v1.ListOptions) (watch.Interface, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.ExtensionsV1alpha2().HTTPRouteFilters().Watch(context.Background(), options)
+				return client.ExtensionsV1alpha2().HTTPRouteFilters().Watch(context.Background(), opts)
 			},
-			ListWithContextFunc: func(ctx context.Context, options v1.ListOptions) (runtime.Object, error) {
+			ListWithContextFunc: func(ctx context.Context, opts v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.ExtensionsV1alpha2().HTTPRouteFilters().List(ctx, options)
+				return client.ExtensionsV1alpha2().HTTPRouteFilters().List(ctx, opts)
 			},
-			WatchFuncWithContext: func(ctx context.Context, options v1.ListOptions) (watch.Interface, error) {
+			WatchFuncWithContext: func(ctx context.Context, opts v1.ListOptions) (watch.Interface, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.ExtensionsV1alpha2().HTTPRouteFilters().Watch(ctx, options)
+				return client.ExtensionsV1alpha2().HTTPRouteFilters().Watch(ctx, opts)
 			},
 		}, client),
 		&apiextensionsv1alpha2.HTTPRouteFilter{},
-		resyncPeriod,
-		indexers,
-	)
+		cache.SharedIndexInformerOptions{
+			ResyncPeriod: options.ResyncPeriod,
+			Indexers:     options.Indexers,
+			Identifier:   identifier,
+		},
+	))
 }
 
 func (f *hTTPRouteFilterInformer) defaultInformer(client versioned.Interface, resyncPeriod time.Duration) cache.SharedIndexInformer {
-	return NewFilteredHTTPRouteFilterInformer(client, resyncPeriod, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, f.tweakListOptions)
+	return NewTypedHTTPRouteFilterInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, InformerName: f.factory.InformerName(), TweakListOptions: f.tweakListOptions})
 }
 
 func (f *hTTPRouteFilterInformer) Informer() cache.SharedIndexInformer {
-	return f.factory.InformerFor(&apiextensionsv1alpha2.HTTPRouteFilter{}, f.defaultInformer)
+	return f.TypedInformer()
+}
+
+func (f *hTTPRouteFilterInformer) TypedInformer() HTTPRouteFilterIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apiextensionsv1alpha2.HTTPRouteFilter](f.factory.InformerFor(&apiextensionsv1alpha2.HTTPRouteFilter{}, f.defaultInformer))
 }
 
 func (f *hTTPRouteFilterInformer) Lister() extensionsv1alpha2.HTTPRouteFilterLister {
 	return extensionsv1alpha2.NewHTTPRouteFilterLister(f.Informer().GetIndexer())
+}
+
+// ToTypedHTTPRouteFilterInformer converts an untyped informer into a TypedHTTPRouteFilterInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *HTTPRouteFilter. If that is not the case, calling type-safe methods of the returned
+// TypedHTTPRouteFilterInformer leads to runtime panics. A safer alternative is to pass
+// around a TypedHTTPRouteFilterInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToTypedHTTPRouteFilterInformer(informer HTTPRouteFilterInformer) TypedHTTPRouteFilterInformer {
+	if informer, ok := informer.(TypedHTTPRouteFilterInformer); ok {
+		return informer
+	}
+	return &hTTPRouteFilterTypedInformerAdapter{informer}
+}
+
+type hTTPRouteFilterTypedInformerAdapter struct {
+	HTTPRouteFilterInformer
+}
+
+func (a *hTTPRouteFilterTypedInformerAdapter) TypedInformer() HTTPRouteFilterIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apiextensionsv1alpha2.HTTPRouteFilter](a.Informer())
+}
+
+// ToHTTPRouteFilterIndexInformer converts an untyped informer into a HTTPRouteFilterIndexInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *HTTPRouteFilter. If that is not the case, calling type-safe methods of the returned
+// HTTPRouteFilterIndexInformer leads to runtime panics. A safer alternative is to pass
+// around a HTTPRouteFilterIndexInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToHTTPRouteFilterIndexInformer(informer cache.SharedIndexInformer) HTTPRouteFilterIndexInformer {
+	if informer, ok := informer.(HTTPRouteFilterIndexInformer); ok {
+		return informer
+	}
+	return cache.NewTypedSharedIndexInformer[*apiextensionsv1alpha2.HTTPRouteFilter](informer)
 }

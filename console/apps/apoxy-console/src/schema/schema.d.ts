@@ -2587,8 +2587,14 @@ export interface components {
             metadata: components["schemas"]["io.k8s.apimachinery.pkg.apis.meta.v1.ListMeta"];
         };
         "com.github.apoxy-dev.apoxy.api.gateway.v1.GRPCRouteStatus": {
-            /** @default {} */
-            GRPCRouteStatus: components["schemas"]["io.k8s.sigs.gateway-api.apis.v1.GRPCRouteStatus"];
+            /**
+             * @description Parents is a list of parent resources (usually Gateways) that are associated with the route, and the status of the route with respect to each parent. When this route attaches to a parent, the controller that manages the parent must add an entry to this list when the controller first sees the route and should update the entry as appropriate when the route or gateway is modified.
+             *
+             *     Note that parent references that cannot be resolved by an implementation of this API will not be added to this list. Implementations of this API can only populate Route status for the Gateways/parent resources they are responsible for.
+             *
+             *     A maximum of 32 Gateways will be represented in this list. An empty list means the route has not been attached to any Gateway.
+             */
+            parents: components["schemas"]["io.k8s.sigs.gateway-api.apis.v1.RouteParentStatus"][];
         };
         "com.github.apoxy-dev.apoxy.api.gateway.v1.Gateway": {
             /** @description APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources */
@@ -2624,8 +2630,14 @@ export interface components {
             metadata: components["schemas"]["io.k8s.apimachinery.pkg.apis.meta.v1.ListMeta"];
         };
         "com.github.apoxy-dev.apoxy.api.gateway.v1.GatewayClassStatus": {
-            /** @default {} */
-            GatewayClassStatus: components["schemas"]["io.k8s.sigs.gateway-api.apis.v1.GatewayClassStatus"];
+            /**
+             * @description Conditions is the current status from the controller for this GatewayClass.
+             *
+             *     Controllers should prefer to publish conditions using values of GatewayClassConditionType for the type of each Condition.
+             */
+            conditions?: components["schemas"]["io.k8s.apimachinery.pkg.apis.meta.v1.Condition"][];
+            /** @description SupportedFeatures is the set of features the GatewayClass support. It MUST be sorted in ascending alphabetical order by the Name key. <gateway:experimental> */
+            supportedFeatures?: components["schemas"]["io.k8s.sigs.gateway-api.apis.v1.SupportedFeature"][];
         };
         "com.github.apoxy-dev.apoxy.api.gateway.v1.GatewayList": {
             /** @description APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources */
@@ -2637,8 +2649,30 @@ export interface components {
             metadata: components["schemas"]["io.k8s.apimachinery.pkg.apis.meta.v1.ListMeta"];
         };
         "com.github.apoxy-dev.apoxy.api.gateway.v1.GatewayStatus": {
-            /** @default {} */
-            GatewayStatus: components["schemas"]["io.k8s.sigs.gateway-api.apis.v1.GatewayStatus"];
+            /**
+             * @description Addresses lists the network addresses that have been bound to the Gateway.
+             *
+             *     This list may differ from the addresses provided in the spec under some conditions:
+             *
+             *       * no addresses are specified, all addresses are dynamically assigned
+             *       * a combination of specified and dynamic addresses are assigned
+             *       * a specified address was unusable (e.g. already in use)
+             *
+             *     <gateway:validateIPAddress>
+             */
+            addresses?: components["schemas"]["io.k8s.sigs.gateway-api.apis.v1.GatewayStatusAddress"][];
+            /**
+             * @description Conditions describe the current conditions of the Gateway.
+             *
+             *     Implementations should prefer to express Gateway conditions using the `GatewayConditionType` and `GatewayConditionReason` constants so that operators and tools can converge on a common vocabulary to describe Gateway state.
+             *
+             *     Known condition types are:
+             *
+             *     * "Accepted" * "Programmed" * "Ready"
+             */
+            conditions?: components["schemas"]["io.k8s.apimachinery.pkg.apis.meta.v1.Condition"][];
+            /** @description Listeners provide status for each unique listener port defined in the Spec. */
+            listeners?: components["schemas"]["io.k8s.sigs.gateway-api.apis.v1.ListenerStatus"][];
         };
         "com.github.apoxy-dev.apoxy.api.gateway.v1.HTTPRoute": {
             /** @description APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources */
@@ -2662,8 +2696,14 @@ export interface components {
             metadata: components["schemas"]["io.k8s.apimachinery.pkg.apis.meta.v1.ListMeta"];
         };
         "com.github.apoxy-dev.apoxy.api.gateway.v1.HTTPRouteStatus": {
-            /** @default {} */
-            HTTPRouteStatus: components["schemas"]["io.k8s.sigs.gateway-api.apis.v1.HTTPRouteStatus"];
+            /**
+             * @description Parents is a list of parent resources (usually Gateways) that are associated with the route, and the status of the route with respect to each parent. When this route attaches to a parent, the controller that manages the parent must add an entry to this list when the controller first sees the route and should update the entry as appropriate when the route or gateway is modified.
+             *
+             *     Note that parent references that cannot be resolved by an implementation of this API will not be added to this list. Implementations of this API can only populate Route status for the Gateways/parent resources they are responsible for.
+             *
+             *     A maximum of 32 Gateways will be represented in this list. An empty list means the route has not been attached to any Gateway.
+             */
+            parents: components["schemas"]["io.k8s.sigs.gateway-api.apis.v1.RouteParentStatus"][];
         };
         "com.github.apoxy-dev.apoxy.api.gateway.v1alpha2.TCPRoute": {
             /** @description APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources */
@@ -2687,8 +2727,14 @@ export interface components {
             metadata: components["schemas"]["io.k8s.apimachinery.pkg.apis.meta.v1.ListMeta"];
         };
         "com.github.apoxy-dev.apoxy.api.gateway.v1alpha2.TCPRouteStatus": {
-            /** @default {} */
-            TCPRouteStatus: components["schemas"]["io.k8s.sigs.gateway-api.apis.v1alpha2.TCPRouteStatus"];
+            /**
+             * @description Parents is a list of parent resources (usually Gateways) that are associated with the route, and the status of the route with respect to each parent. When this route attaches to a parent, the controller that manages the parent must add an entry to this list when the controller first sees the route and should update the entry as appropriate when the route or gateway is modified.
+             *
+             *     Note that parent references that cannot be resolved by an implementation of this API will not be added to this list. Implementations of this API can only populate Route status for the Gateways/parent resources they are responsible for.
+             *
+             *     A maximum of 32 Gateways will be represented in this list. An empty list means the route has not been attached to any Gateway.
+             */
+            parents: components["schemas"]["io.k8s.sigs.gateway-api.apis.v1.RouteParentStatus"][];
         };
         "com.github.apoxy-dev.apoxy.api.gateway.v1alpha2.TLSRoute": {
             /** @description APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources */
@@ -2712,8 +2758,14 @@ export interface components {
             metadata: components["schemas"]["io.k8s.apimachinery.pkg.apis.meta.v1.ListMeta"];
         };
         "com.github.apoxy-dev.apoxy.api.gateway.v1alpha2.TLSRouteStatus": {
-            /** @default {} */
-            TLSRouteStatus: components["schemas"]["io.k8s.sigs.gateway-api.apis.v1alpha2.TLSRouteStatus"];
+            /**
+             * @description Parents is a list of parent resources (usually Gateways) that are associated with the route, and the status of the route with respect to each parent. When this route attaches to a parent, the controller that manages the parent must add an entry to this list when the controller first sees the route and should update the entry as appropriate when the route or gateway is modified.
+             *
+             *     Note that parent references that cannot be resolved by an implementation of this API will not be added to this list. Implementations of this API can only populate Route status for the Gateways/parent resources they are responsible for.
+             *
+             *     A maximum of 32 Gateways will be represented in this list. An empty list means the route has not been attached to any Gateway.
+             */
+            parents: components["schemas"]["io.k8s.sigs.gateway-api.apis.v1.RouteParentStatus"][];
         };
         "com.github.apoxy-dev.apoxy.api.gateway.v1alpha2.UDPRoute": {
             /** @description APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources */
@@ -2737,8 +2789,14 @@ export interface components {
             metadata: components["schemas"]["io.k8s.apimachinery.pkg.apis.meta.v1.ListMeta"];
         };
         "com.github.apoxy-dev.apoxy.api.gateway.v1alpha2.UDPRouteStatus": {
-            /** @default {} */
-            UDPRouteStatus: components["schemas"]["io.k8s.sigs.gateway-api.apis.v1alpha2.UDPRouteStatus"];
+            /**
+             * @description Parents is a list of parent resources (usually Gateways) that are associated with the route, and the status of the route with respect to each parent. When this route attaches to a parent, the controller that manages the parent must add an entry to this list when the controller first sees the route and should update the entry as appropriate when the route or gateway is modified.
+             *
+             *     Note that parent references that cannot be resolved by an implementation of this API will not be added to this list. Implementations of this API can only populate Route status for the Gateways/parent resources they are responsible for.
+             *
+             *     A maximum of 32 Gateways will be represented in this list. An empty list means the route has not been attached to any Gateway.
+             */
+            parents: components["schemas"]["io.k8s.sigs.gateway-api.apis.v1.RouteParentStatus"][];
         };
         /** @description BackendMetrics is one backend's share of an HTTPRoute. */
         "com.github.apoxy-dev.apoxy.api.metrics.v1alpha1.BackendMetrics": {
@@ -3729,7 +3787,7 @@ export interface components {
             /** @description Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds */
             kind?: string;
             /**
-             * @description More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#metadata
+             * @description metadata is the standard object metadata. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#metadata
              * @default {}
              */
             metadata: components["schemas"]["io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta"];
@@ -3769,11 +3827,11 @@ export interface components {
              * @description leaseTransitions is the number of transitions of a lease between holders.
              */
             leaseTransitions?: number;
-            /** @description PreferredHolder signals to a lease holder that the lease has a more optimal holder and should be given up. This field can only be set if Strategy is also set. */
+            /** @description preferredHolder signals to a lease holder that the lease has a more optimal holder and should be given up. This field can only be set if Strategy is also set. */
             preferredHolder?: string;
             /** @description renewTime is a time when the current holder of a lease has last updated the lease. */
             renewTime?: components["schemas"]["io.k8s.apimachinery.pkg.apis.meta.v1.MicroTime"];
-            /** @description Strategy indicates the strategy for picking the leader for coordinated leader election. If the field is not specified, there is no active coordination for this lease. (Alpha) Using this field requires the CoordinatedLeaderElection feature gate to be enabled. */
+            /** @description strategy indicates the strategy for picking the leader for coordinated leader election. If the field is not specified, there is no active coordination for this lease. (Alpha) Using this field requires the CoordinatedLeaderElection feature gate to be enabled. */
             strategy?: string;
         };
         /**
@@ -4074,6 +4132,11 @@ export interface components {
             path: string;
             /** @description Select all ClusterTrustBundles that match this signer name. Mutually-exclusive with name.  The contents of all selected ClusterTrustBundles will be unified and deduplicated. */
             signerName?: string;
+            /**
+             * Format: int64
+             * @description user is Optional: The owner UID of the created file. If specified, the item-level user field takes precedence over defaultUser. (Alpha) This field requires the AtomicWriteVolumeUserFields feature gate to be enabled.
+             */
+            user?: number;
         };
         /** @description Information about the condition of a component. */
         "io.k8s.api.core.v1.ComponentCondition": {
@@ -4124,7 +4187,7 @@ export interface components {
         "io.k8s.api.core.v1.ConfigMap": {
             /** @description APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources */
             apiVersion?: string;
-            /** @description BinaryData contains the binary data. Each key must consist of alphanumeric characters, '-', '_' or '.'. BinaryData can contain byte sequences that are not in the UTF-8 range. The keys stored in BinaryData must not overlap with the ones in the Data field, this is enforced during validation process. Using this field will require 1.10+ apiserver and kubelet. */
+            /** @description BinaryData contains the binary data. Each key must consist of alphanumeric characters, '-', '_' or '.'. BinaryData can contain byte sequences that are not in the UTF-8 range. The keys stored in BinaryData must not overlap with the ones in the Data field, this is enforced during validation process. Using this field will require 1.10+ apiserver and kubelet. Note: BinaryData keys are not currently propagated to container env vars via ConfigMapKeyRef or ConfigMapRef env sources; only Data keys are used. */
             binaryData?: {
                 [key: string]: string;
             };
@@ -4145,7 +4208,7 @@ export interface components {
         /**
          * @description ConfigMapEnvSource selects a ConfigMap to populate the environment variables with.
          *
-         *     The contents of the target ConfigMap's Data field will represent the key-value pairs as environment variables.
+         *     The contents of the target ConfigMap's Data field will represent the key-value pairs as environment variables. Keys in the BinaryData field are not currently propagated to container env vars.
          */
         "io.k8s.api.core.v1.ConfigMapEnvSource": {
             /**
@@ -4159,7 +4222,7 @@ export interface components {
         /** @description Selects a key from a ConfigMap. */
         "io.k8s.api.core.v1.ConfigMapKeySelector": {
             /**
-             * @description The key to select.
+             * @description The key to select from the ConfigMap's Data field. Keys in the BinaryData field are not currently propagated to container env vars.
              * @default
              */
             key: string;
@@ -4234,6 +4297,11 @@ export interface components {
              * @description defaultMode is optional: mode bits used to set permissions on created files by default. Must be an octal value between 0000 and 0777 or a decimal value between 0 and 511. YAML accepts both octal and decimal values, JSON requires decimal values for mode bits. Defaults to 0644. Directories within the path are not affected by this setting. This might be in conflict with other options that affect the file mode, like fsGroup, and the result can be other mode bits set.
              */
             defaultMode?: number;
+            /**
+             * Format: int64
+             * @description defaultUser is Optional: The owner UID of the created files by default. The defaultUser field is only used as a fallback when the item-level user field is unset. (Alpha) This field requires the AtomicWriteVolumeUserFields feature gate to be enabled.
+             */
+            defaultUser?: number;
             /** @description items if unspecified, each key-value pair in the Data field of the referenced ConfigMap will be projected into the volume as a file whose name is the key and content is the value. If specified, the listed keys will be projected into the specified paths, and unlisted keys will not be present. If a key is specified which is not present in the ConfigMap, the volume setup will error unless it is marked optional. Paths must be relative and may not contain the '..' path or start with '..'. */
             items?: components["schemas"]["io.k8s.api.core.v1.KeyToPath"][];
             /**
@@ -4616,6 +4684,11 @@ export interface components {
             path: string;
             /** @description Selects a resource of the container: only resources limits and requests (limits.cpu, limits.memory, requests.cpu and requests.memory) are currently supported. */
             resourceFieldRef?: components["schemas"]["io.k8s.api.core.v1.ResourceFieldSelector"];
+            /**
+             * Format: int64
+             * @description user is Optional: The owner UID of the created file. If specified, the item-level user field takes precedence over defaultUser. (Alpha) This field requires the AtomicWriteVolumeUserFields feature gate to be enabled.
+             */
+            user?: number;
         };
         /** @description DownwardAPIVolumeSource represents a volume containing downward API info. Downward API volumes support ownership management and SELinux relabeling. */
         "io.k8s.api.core.v1.DownwardAPIVolumeSource": {
@@ -4624,6 +4697,11 @@ export interface components {
              * @description Optional: mode bits to use on created files by default. Must be a Optional: mode bits used to set permissions on created files by default. Must be an octal value between 0000 and 0777 or a decimal value between 0 and 511. YAML accepts both octal and decimal values, JSON requires decimal values for mode bits. Defaults to 0644. Directories within the path are not affected by this setting. This might be in conflict with other options that affect the file mode, like fsGroup, and the result can be other mode bits set.
              */
             defaultMode?: number;
+            /**
+             * Format: int64
+             * @description defaultUser is Optional: The owner UID of the created files by default. The defaultUser field is only used as a fallback when the item-level user field is unset. (Alpha) This field requires the AtomicWriteVolumeUserFields feature gate to be enabled.
+             */
+            defaultUser?: number;
             /** @description Items is a list of downward API volume file */
             items?: components["schemas"]["io.k8s.api.core.v1.DownwardAPIVolumeFile"][];
         };
@@ -4631,6 +4709,11 @@ export interface components {
         "io.k8s.api.core.v1.EmptyDirVolumeSource": {
             /** @description medium represents what type of storage medium should back this directory. The default is "" which means to use the node's default medium. Must be an empty string (default) or Memory. More info: https://kubernetes.io/docs/concepts/storage/volumes#emptydir */
             medium?: string;
+            /**
+             * Format: int32
+             * @description mode specifies the permission bits for the emptyDir directory, in numeric notation (e.g., 0755, 01777). Must be a value between 0000 and 01777. If not specified, defaults to 0777. This might be in conflict with other options that affect the file mode, like fsGroup. If fsGroup is specified, the fsGroup permissions will override the mode specified here. This field has no effect on Windows. This field is alpha and requires EmptyDirVolumeMode featuregate to be enabled.
+             */
+            mode?: number;
             /** @description sizeLimit is the total amount of local storage required for this EmptyDir volume. The size limit is also applicable for memory medium. The maximum usage on memory medium EmptyDir would be the minimum value between the SizeLimit specified here and the sum of memory limits of all containers in a pod. The default is nil which means that the limit is undefined. More info: https://kubernetes.io/docs/concepts/storage/volumes#emptydir */
             sizeLimit?: components["schemas"]["io.k8s.apimachinery.pkg.api.resource.Quantity"];
         };
@@ -5042,6 +5125,25 @@ export interface components {
             /** @description Node name on which the event is generated. */
             host?: string;
         };
+        /** @description EvictionResponder allows you to specify the responder reacting to an Eviction. Responders should observe and communicate through the Eviction Resource API to help with the graceful eviction of a target (e.g. termination of a pod). */
+        "io.k8s.api.core.v1.EvictionResponder": {
+            /**
+             * @description name allows you to identify the responder responding to the Eviction.
+             *
+             *     It must be a valid domain-prefixed key (such as "acme.io/foo"). Domain names *.k8s.io and *.kubernetes.io are reserved. This field must be unique for each responder. This field is required.
+             * @default
+             */
+            name: string;
+            /**
+             * Format: int32
+             * @description priority for this responder. Higher priorities are selected first by the evictionrequest-controller. If there are responders with the same priority, the responder whose domain name comes first in the alphabetical higher domain order, will be picked. This means that the top domain labels are compared alphabetically first, followed by the lower domain labels. The key is compared last.
+             *
+             *     The responder that is the managing controller of the pod should set the value of this field to 10000 to allow both for preemption or fallback registration by other responders.
+             *
+             *     The minimum value is 0 and the maximum value is 100000. The interval 0-999 is reserved for responders with *.k8s.io suffix. This field is required.
+             */
+            priority: number;
+        };
         /** @description ExecAction describes a "run in container" action. */
         "io.k8s.api.core.v1.ExecAction": {
             /** @description Command is the command line to execute inside the container, the working directory for the command  is root ('/') in the container's filesystem. The command is simply exec'd, it is not run inside a shell, so traditional shell instructions ('|', etc) won't work. To use a shell, you need to explicitly call out to that shell. Exit status of 0 is treated as live/healthy and non-zero is unhealthy. */
@@ -5155,6 +5257,15 @@ export interface components {
         /** @description GRPCAction specifies an action involving a GRPC service. */
         "io.k8s.api.core.v1.GRPCAction": {
             /**
+             * @description mode specifies the connection mode for the gRPC health probe. Set to "TLS" to use TLS without certificate verification. Set to "Plaintext" to use a plaintext (insecure) connection explicitly. If not specified, the probe uses a plaintext (insecure) connection.
+             *
+             *     Possible enum values:
+             *      - `"Plaintext"` indicates that the probe should use a plaintext (insecure) gRPC connection.
+             *      - `"TLS"` indicates that the probe should connect using TLS without certificate verification.
+             * @enum {string}
+             */
+            mode?: "Plaintext" | "TLS";
+            /**
              * Format: int32
              * @description Port number of the gRPC service. Number must be in the range 1 to 65535.
              * @default 0
@@ -5226,6 +5337,15 @@ export interface components {
             path?: string;
             /** @description Name or number of the port to access on the container. Number must be in the range 1 to 65535. Name must be an IANA_SVC_NAME. */
             port: components["schemas"]["io.k8s.apimachinery.pkg.util.intstr.IntOrString"];
+            /**
+             * @description Protocol selects the wire protocol for the probe connection. Nil defaults to HTTP/1.1.
+             *
+             *     Possible enum values:
+             *      - `"HTTP1"` uses HTTP/1.1 (the existing default).
+             *      - `"HTTP2"` uses HTTP/2. Currently, only cleartext with prior knowledge (h2c) is supported, and must be used with scheme HTTP.
+             * @enum {string}
+             */
+            protocol?: "HTTP1" | "HTTP2";
             /**
              * @description Scheme to use for connecting to the host. Defaults to HTTP.
              *
@@ -5381,6 +5501,11 @@ export interface components {
             /** @description Required: Image or artifact reference to be used. Behaves in the same way as pod.spec.containers[*].image. Pull secrets will be assembled in the same way as for the container image by looking up node credentials, SA image pull secrets, and pod spec image pull secrets. More info: https://kubernetes.io/docs/concepts/containers/images This field is optional to allow higher level config management to default or override container images in workload controllers like Deployments and StatefulSets. */
             reference?: string;
         };
+        /** @description ImageVolumeStatus represents the image-based volume status. */
+        "io.k8s.api.core.v1.ImageVolumeStatus": {
+            /** @description ImageRef is the digest of the image used for this volume. It should have a value that's similar to the pod's status.containerStatuses[i].imageID. The ImageRef length should not exceed 256 characters. */
+            imageRef: string;
+        };
         /** @description Maps a string key to a path within a volume. */
         "io.k8s.api.core.v1.KeyToPath": {
             /**
@@ -5398,6 +5523,11 @@ export interface components {
              * @default
              */
             path: string;
+            /**
+             * Format: int64
+             * @description user is Optional: The owner UID of the created file. If specified, the item-level user field takes precedence over defaultUser. (Alpha) This field requires the AtomicWriteVolumeUserFields feature gate to be enabled.
+             */
+            user?: number;
         };
         /** @description Lifecycle describes actions that the management system should take in response to container lifecycle events. For the PostStart and PreStop lifecycle handlers, management of the container blocks until the action is complete, unless the container process fails, in which case the handler is aborted. */
         "io.k8s.api.core.v1.Lifecycle": {
@@ -5774,6 +5904,42 @@ export interface components {
             /** @description If the affinity requirements specified by this field are not met at scheduling time, the pod will not be scheduled onto the node. If the affinity requirements specified by this field cease to be met at some point during pod execution (e.g. due to an update), the system may or may not try to eventually evict the pod from its node. */
             requiredDuringSchedulingIgnoredDuringExecution?: components["schemas"]["io.k8s.api.core.v1.NodeSelector"];
         };
+        /** @description NodeAllocatableMappedResources describes mapped node allocatable resource allocations. */
+        "io.k8s.api.core.v1.NodeAllocatableMappedResources": {
+            /**
+             * @description Name is the name of the resource (e.g., cpu, memory).
+             * @default
+             */
+            name: string;
+            /** @description Quantity is the total node allocatable resource capacity allocated for the claim. This claim's allocated devices is shared by all the containers referencing the claim. Kubelet adds this value to both requests and limits at the pod-level cgroup, and to limits at the container-level cgroup for each container referencing the claim. */
+            quantity: components["schemas"]["io.k8s.apimachinery.pkg.api.resource.Quantity"];
+        };
+        /** @description NodeAllocatableOverheadResources describes auxiliary overhead resource allocations. */
+        "io.k8s.api.core.v1.NodeAllocatableOverheadResources": {
+            /**
+             * @description Name is the name of the resource (e.g., cpu, memory).
+             * @default
+             */
+            name: string;
+            /** @description PerContainer is the variable overhead quantity applied for each container referencing the claim. The container references are recorded in `nodeAllocatableResourceClaimStatuses.containers`. The total overhead quantity allocated for the claim is computed as: Quantity = PerPod + (PerContainer * NumReferences) Kubelet accounts for this overhead in cgroups: - Pod-level cgroup (requests and limits): Kubelet adds PerPod + (PerContainer * NumReferences). - Container-level cgroup (limits only): Kubelet adds PerPod + PerContainer for each referencing container. This allows any single container to access the pod-level overhead, while the parent cgroup caps the total usage to account for PerPod exactly once. At least one of PerPod or PerContainer must be specified. Specifying neither is an invalid configuration. */
+            perContainer?: components["schemas"]["io.k8s.apimachinery.pkg.api.resource.Quantity"];
+            /** @description PerPod is the flat overhead quantity allocated per pod. Adding to each container limit allows individual containers to utilize the overhead, while the parent pod-level cgroup limit caps the total usage at the pod boundary where the overhead is accounted for exactly once. At least one of PerPod or PerContainer must be specified. Specifying neither is an invalid configuration. */
+            perPod?: components["schemas"]["io.k8s.apimachinery.pkg.api.resource.Quantity"];
+        };
+        /** @description NodeAllocatableResourceClaimStatus describes the status of node allocatable resources allocated via DRA. */
+        "io.k8s.api.core.v1.NodeAllocatableResourceClaimStatus": {
+            /** @description Containers lists the names of all containers in this pod that reference the claim. */
+            containers?: string[];
+            /** @description Mapping contains allocations through devices mapped in the device spec's `nodeAllocatableResources[...].mapping` field. This is used by kubelet for pod level and container-level cgroup enforcement. */
+            mapping?: components["schemas"]["io.k8s.api.core.v1.NodeAllocatableMappedResources"][];
+            /** @description Overhead contains allocations through devices mapped in the device spec's `nodeAllocatableResources[...].overhead` field. This is used by kubelet for pod level and container-level cgroup enforcement. */
+            overhead?: components["schemas"]["io.k8s.api.core.v1.NodeAllocatableOverheadResources"][];
+            /**
+             * @description ResourceClaimName is the resource claim referenced by the pod that resulted in this node allocatable resource allocation.
+             * @default
+             */
+            resourceClaimName: string;
+        };
         /** @description NodeCondition contains condition information for a node. */
         "io.k8s.api.core.v1.NodeCondition": {
             /** @description Last time we got an update on a given condition. */
@@ -5837,6 +6003,11 @@ export interface components {
              * @default {}
              */
             metadata: components["schemas"]["io.k8s.apimachinery.pkg.apis.meta.v1.ListMeta"];
+        };
+        /** @description NodePodPreemptionPolicy defines the node-level policies governing preemption for pods on this node. */
+        "io.k8s.api.core.v1.NodePodPreemptionPolicy": {
+            /** @description DisableResizePreemption lists the owners (e.g., autoscalers, operators, administrators) that have requested to disable scheduler and Kubelet preemption for in-place pod resize on this node. If this list is non-empty, resize-induced preemption is disabled on this node. This is an alpha field and requires enabling the InPlacePodVerticalScalingSchedulerPreemption feature gate. */
+            disableResizePreemption?: string[];
         };
         /** @description NodeProxyOptions is the query options to a Node's proxy call. */
         "io.k8s.api.core.v1.NodeProxyOptions": {
@@ -5910,6 +6081,8 @@ export interface components {
             podCIDR?: string;
             /** @description podCIDRs represents the IP ranges assigned to the node for usage by Pods on that node. If this field is specified, the 0th entry must match the podCIDR field. It may contain at most 1 value for each of IPv4 and IPv6. */
             podCIDRs?: string[];
+            /** @description PodPreemptionPolicy controls the node-level preemption behaviors for pods on this node. This is an alpha field and requires enabling the InPlacePodVerticalScalingSchedulerPreemption feature gate. */
+            podPreemptionPolicy?: components["schemas"]["io.k8s.api.core.v1.NodePodPreemptionPolicy"];
             /** @description ID of the node assigned by the cloud provider in the format: <ProviderName>://<ProviderSpecificNodeID> */
             providerID?: string;
             /** @description If specified, the node's taints. */
@@ -6021,6 +6194,8 @@ export interface components {
              * @default
              */
             osImage: string;
+            /** @description Whether the node is running in a user namespace. */
+            runningInUserNamespace?: boolean;
             /** @description Swap Info reported by the node. */
             swap?: components["schemas"]["io.k8s.api.core.v1.NodeSwapStatus"];
             /**
@@ -6139,7 +6314,7 @@ export interface components {
         "io.k8s.api.core.v1.PersistentVolumeClaimSpec": {
             /** @description accessModes contains the desired access modes the volume should have. More info: https://kubernetes.io/docs/concepts/storage/persistent-volumes#access-modes-1 */
             accessModes?: ("ReadOnlyMany" | "ReadWriteMany" | "ReadWriteOnce" | "ReadWriteOncePod")[];
-            /** @description dataSource field can be used to specify either: * An existing VolumeSnapshot object (snapshot.storage.k8s.io/VolumeSnapshot) * An existing PVC (PersistentVolumeClaim) If the provisioner or an external controller can support the specified data source, it will create a new volume based on the contents of the specified data source. When the AnyVolumeDataSource feature gate is enabled, dataSource contents will be copied to dataSourceRef, and dataSourceRef contents will be copied to dataSource when dataSourceRef.namespace is not specified. If the namespace is specified, then dataSourceRef will not be copied to dataSource. */
+            /** @description dataSource field can be used to specify either: * An existing VolumeSnapshot object (snapshot.storage.k8s.io/VolumeSnapshot) * An existing PVC (PersistentVolumeClaim) If the provisioner or an external controller can support the specified data source, it will create a new volume based on the contents of the specified data source. dataSource contents will be copied to dataSourceRef, and dataSourceRef contents will be copied to dataSource when dataSourceRef.namespace is not specified. If the namespace is specified, then dataSourceRef will not be copied to dataSource. */
             dataSource?: components["schemas"]["io.k8s.api.core.v1.TypedLocalObjectReference"];
             /**
              * @description dataSourceRef specifies the object from which to populate the volume with data, if a non-empty volume is desired. This may be any object from a non-empty API group (non core object) or a PersistentVolumeClaim object. When this field is specified, volume binding will only succeed if the type of the specified object matches some installed volume populator or dynamic provisioner. This field will replace the functionality of the dataSource field and as such if both fields are non-empty, they must have the same value. For backwards compatibility, when namespace isn't specified in dataSourceRef, both fields (dataSource and dataSourceRef) will be set to the same value automatically if one of them is empty and the other is non-empty. When namespace is specified in dataSourceRef, dataSource isn't set to the same value and must be empty. There are three important differences between dataSource and dataSourceRef: * While dataSource only allows two specific types of objects, dataSourceRef
@@ -6149,7 +6324,7 @@ export interface components {
              *       specified.
              *     * While dataSource only allows local objects, dataSourceRef allows objects
              *       in any namespaces.
-             *     (Beta) Using this field requires the AnyVolumeDataSource feature gate to be enabled. (Alpha) Using the namespace field of dataSourceRef requires the CrossNamespaceVolumeDataSource feature gate to be enabled.
+             *     (Alpha) Using the namespace field of dataSourceRef requires the CrossNamespaceVolumeDataSource feature gate to be enabled.
              */
             dataSourceRef?: components["schemas"]["io.k8s.api.core.v1.TypedObjectReference"];
             /**
@@ -6234,6 +6409,8 @@ export interface components {
             conditions?: components["schemas"]["io.k8s.api.core.v1.PersistentVolumeClaimCondition"][];
             /** @description currentVolumeAttributesClassName is the current name of the VolumeAttributesClass the PVC is using. When unset, there is no VolumeAttributeClass applied to this PersistentVolumeClaim */
             currentVolumeAttributesClassName?: string;
+            /** @description healthStatus contains the latest controller-reported health information for the volume bound to this claim. */
+            healthStatus?: components["schemas"]["io.k8s.api.core.v1.VolumeHealthStatus"];
             /** @description ModifyVolumeStatus represents the status object of ControllerModifyVolume operation. When this is unset, there is no ModifyVolume operation being attempted. */
             modifyVolumeStatus?: components["schemas"]["io.k8s.api.core.v1.ModifyVolumeStatus"];
             /**
@@ -6318,7 +6495,7 @@ export interface components {
             nfs?: components["schemas"]["io.k8s.api.core.v1.NFSVolumeSource"];
             /** @description photonPersistentDisk represents a PhotonController persistent disk attached and mounted on kubelets host machine. Deprecated: PhotonPersistentDisk is deprecated and the in-tree photonPersistentDisk type is no longer supported. */
             photonPersistentDisk?: components["schemas"]["io.k8s.api.core.v1.PhotonPersistentDiskVolumeSource"];
-            /** @description portworxVolume represents a portworx volume attached and mounted on kubelets host machine. Deprecated: PortworxVolume is deprecated. All operations for the in-tree portworxVolume type are redirected to the pxd.portworx.com CSI driver when the CSIMigrationPortworx feature-gate is on. */
+            /** @description portworxVolume represents a portworx volume attached and mounted on kubelets host machine. Deprecated: PortworxVolume is deprecated. All operations for the in-tree portworxVolume type are redirected to the pxd.portworx.com CSI driver. */
             portworxVolume?: components["schemas"]["io.k8s.api.core.v1.PortworxVolumeSource"];
             /** @description quobyte represents a Quobyte mount on the host that shares a pod's lifetime. Deprecated: Quobyte is deprecated and the in-tree quobyte type is no longer supported. */
             quobyte?: components["schemas"]["io.k8s.api.core.v1.QuobyteVolumeSource"];
@@ -6387,7 +6564,7 @@ export interface components {
             persistentVolumeReclaimPolicy?: "Delete" | "Recycle" | "Retain";
             /** @description photonPersistentDisk represents a PhotonController persistent disk attached and mounted on kubelets host machine. Deprecated: PhotonPersistentDisk is deprecated and the in-tree photonPersistentDisk type is no longer supported. */
             photonPersistentDisk?: components["schemas"]["io.k8s.api.core.v1.PhotonPersistentDiskVolumeSource"];
-            /** @description portworxVolume represents a portworx volume attached and mounted on kubelets host machine. Deprecated: PortworxVolume is deprecated. All operations for the in-tree portworxVolume type are redirected to the pxd.portworx.com CSI driver when the CSIMigrationPortworx feature-gate is on. */
+            /** @description portworxVolume represents a portworx volume attached and mounted on kubelets host machine. Deprecated: PortworxVolume is deprecated. All operations for the in-tree portworxVolume type are redirected to the pxd.portworx.com CSI driver. */
             portworxVolume?: components["schemas"]["io.k8s.api.core.v1.PortworxVolumeSource"];
             /** @description quobyte represents a Quobyte mount on the host that shares a pod's lifetime. Deprecated: Quobyte is deprecated and the in-tree quobyte type is no longer supported. */
             quobyte?: components["schemas"]["io.k8s.api.core.v1.QuobyteVolumeSource"];
@@ -6559,6 +6736,11 @@ export interface components {
             /** @description Kubelet's generated CSRs will be addressed to this signer. */
             signerName: string;
             /**
+             * Format: int64
+             * @description user is Optional: The owner UID of the created file. If specified, the item-level user field takes precedence over defaultUser. (Alpha) This field requires the AtomicWriteVolumeUserFields feature gate to be enabled.
+             */
+            user?: number;
+            /**
              * @description userAnnotations allow pod authors to pass additional information to the signer implementation.  Kubernetes does not restrict or validate this metadata in any way.
              *
              *     These values are copied verbatim into the `spec.unverifiedUserAnnotations` field of the PodCertificateRequest objects that Kubelet creates.
@@ -6581,7 +6763,7 @@ export interface components {
             message?: string;
             /**
              * Format: int64
-             * @description If set, this represents the .metadata.generation that the pod condition was set based upon. The PodObservedGenerationTracking feature gate must be enabled to use this field.
+             * @description If set, this represents the .metadata.generation that the pod condition was set based upon.
              */
             observedGeneration?: number;
             /** @description Unique, one-word, CamelCase reason for the condition's last transition. */
@@ -6738,6 +6920,8 @@ export interface components {
          * @description PodResourceClaim references exactly one ResourceClaim, either directly or by naming a ResourceClaimTemplate which is then turned into a ResourceClaim for the pod.
          *
          *     It adds a name to it that uniquely identifies the ResourceClaim inside the Pod. Containers that need access to the ResourceClaim reference it with this name.
+         *
+         *     When the DRAWorkloadResourceClaims feature gate is enabled and this Pod belongs to a PodGroup, a PodResourceClaim is matched to a PodGroupResourceClaim if all of their fields are equal (Name, ResourceClaimName, and ResourceClaimTemplateName). A matched claim references a single ResourceClaim shared across all Pods in the PodGroup, reserved for the PodGroup in ResourceClaimStatus.ReservedFor rather than for individual Pods.
          */
         "io.k8s.api.core.v1.PodResourceClaim": {
             /**
@@ -6756,6 +6940,8 @@ export interface components {
              *
              *     The template will be used to create a new ResourceClaim, which will be bound to this pod. When this pod is deleted, the ResourceClaim will also be deleted. The pod name and resource name, along with a generated component, will be used to form a unique name for the ResourceClaim, which will be recorded in pod.status.resourceClaimStatuses.
              *
+             *     When the DRAWorkloadResourceClaims feature gate is enabled and the pod belongs to a PodGroup that defines a PodGroupResourceClaim with the same Name and ResourceClaimTemplateName, this PodResourceClaim resolves to the ResourceClaim generated for the PodGroup. All pods in the group that define an equivalent PodResourceClaim matching the PodGroupResourceClaim's Name and ResourceClaimTemplateName share the same generated ResourceClaim. ResourceClaims generated for a PodGroup are owned by the PodGroup and their lifecycles are tied to the PodGroup instead of any individual pod.
+             *
              *     This field is immutable and no changes will be made to the corresponding ResourceClaim by the control plane after creating the ResourceClaim.
              *
              *     Exactly one of ResourceClaimName and ResourceClaimTemplateName must be set.
@@ -6769,7 +6955,13 @@ export interface components {
              * @default
              */
             name: string;
-            /** @description ResourceClaimName is the name of the ResourceClaim that was generated for the Pod in the namespace of the Pod. If this is unset, then generating a ResourceClaim was not necessary. The pod.spec.resourceClaims entry can be ignored in this case. */
+            /**
+             * @description ResourceClaimName is the name of the ResourceClaim that was generated for the Pod in the namespace of the Pod.
+             *
+             *     When the DRAWorkloadResourceClaims feature is enabled and the corresponding PodResourceClaim matches a PodGroupResourceClaim made by the Pod's PodGroup, then this is the name of the ResourceClaim generated and reserved for the PodGroup.
+             *
+             *     If this is unset, then generating a ResourceClaim was not necessary. The pod.spec.resourceClaims entry can be ignored in this case.
+             */
             resourceClaimName?: string;
         };
         /** @description PodSchedulingGate is associated to a Pod to guard its scheduling. */
@@ -6779,6 +6971,11 @@ export interface components {
              * @default
              */
             name: string;
+        };
+        /** @description PodSchedulingGroup identifies the runtime scheduling group instance that a Pod belongs to. The scheduler uses this information to apply workload-aware scheduling semantics. Exactly one field must be specified. */
+        "io.k8s.api.core.v1.PodSchedulingGroup": {
+            /** @description PodGroupName specifies the name of the standalone PodGroup object that represents the runtime instance of this group. Must be a DNS subdomain. */
+            podGroupName?: string;
         };
         /** @description PodSecurityContext holds pod-level security attributes and common container settings. Some fields are also present in container.securityContext.  Field values of container.securityContext take precedence over field values of PodSecurityContext. */
         "io.k8s.api.core.v1.PodSecurityContext": {
@@ -6819,9 +7016,9 @@ export interface components {
              *
              *     "Recursive" means relabeling of all files on all Pod volumes by the container runtime. This may be slow for large volumes, but allows mixing privileged and unprivileged Pods sharing the same volume on the same node.
              *
-             *     "MountOption" mounts all eligible Pod volumes with `-o context` mount option. This requires all Pods that share the same volume to use the same SELinux label. It is not possible to share the same volume among privileged and unprivileged Pods. Eligible volumes are in-tree FibreChannel and iSCSI volumes, and all CSI volumes whose CSI driver announces SELinux support by setting spec.seLinuxMount: true in their CSIDriver instance. Other volumes are always re-labelled recursively. "MountOption" value is allowed only when SELinuxMount feature gate is enabled.
+             *     "MountOption" mounts all eligible Pod volumes with `-o context` mount option. This requires all Pods that share the same volume to use the same SELinux label. It is not possible to share the same volume among privileged and unprivileged Pods. Eligible volumes are in-tree FibreChannel and iSCSI volumes, and all CSI volumes whose CSI driver announces SELinux support by setting spec.seLinuxMount: true in their CSIDriver instance. Other volumes are always re-labelled recursively.
              *
-             *     If not specified and SELinuxMount feature gate is enabled, "MountOption" is used. If not specified and SELinuxMount feature gate is disabled, "MountOption" is used for ReadWriteOncePod volumes and "Recursive" for all other volumes.
+             *     If not specified, "MountOption" is used.
              *
              *     This field affects only Pods that have SELinux label set, either in PodSecurityContext or in SecurityContext of all containers.
              *
@@ -6883,6 +7080,14 @@ export interface components {
             enableServiceLinks?: boolean;
             /** @description List of ephemeral containers run in this pod. Ephemeral containers may be run in an existing pod to perform user-initiated actions such as debugging. This list cannot be specified when creating a pod, and it cannot be modified by updating the pod spec. In order to add an ephemeral container to an existing pod, use the pod's ephemeralcontainers subresource. */
             ephemeralContainers?: components["schemas"]["io.k8s.api.core.v1.EphemeralContainer"][];
+            /**
+             * @description evictionResponders reference responders that react to Evictions based on EvictionRequests. Responders should observe and communicate through the Eviction Resource API to help with the graceful termination of a pod. The responders are selected sequentially, according to their specified priority.
+             *
+             *     Responders should periodically report on an eviction progress by updating the .status.responders[].heartbeatTime field of the Eviction object. If this field is not updated within the heartbeat deadline defined by the Eviction API (currently 20 minutes), the eviction is passed over to the next responder with a lower priority. If there is no other responder, the last default imperative-eviction.k8s.io/evictor responder with a priority of 100 will evict the pod using the imperative Eviction API (pods/<name>/eviction subresource).
+             *
+             *     The maximum length of the responders list is 10. Responders are not supported when the pod is part of a PodGroup (.spec.schedulingGroup is set). This field can only be set on creation and is immutable afterwards.
+             */
+            evictionResponders?: components["schemas"]["io.k8s.api.core.v1.EvictionResponder"][];
             /** @description HostAliases is an optional list of hosts and IPs that will be injected into the pod's hosts file if specified. */
             hostAliases?: components["schemas"]["io.k8s.api.core.v1.HostAlias"][];
             /** @description Use the host's ipc namespace. Optional: Default to false. */
@@ -6891,14 +7096,14 @@ export interface components {
             hostNetwork?: boolean;
             /** @description Use the host's pid namespace. Optional: Default to false. */
             hostPID?: boolean;
-            /** @description Use the host's user namespace. Optional: Default to true. If set to true or not present, the pod will be run in the host user namespace, useful for when the pod needs a feature only available to the host user namespace, such as loading a kernel module with CAP_SYS_MODULE. When set to false, a new userns is created for the pod. Setting false is useful for mitigating container breakout vulnerabilities even allowing users to run their containers as root without actually having root privileges on the host. This field is alpha-level and is only honored by servers that enable the UserNamespacesSupport feature. */
+            /** @description Use the host's user namespace. Optional: Default to true. If set to true or not present, the pod will be run in the host user namespace, useful for when the pod needs a feature only available to the host user namespace, such as loading a kernel module with CAP_SYS_MODULE. When set to false, a new userns is created for the pod. Setting false is useful for mitigating container breakout vulnerabilities even allowing users to run their containers as root without actually having root privileges on the host. */
             hostUsers?: boolean;
             /** @description Specifies the hostname of the Pod If not specified, the pod's hostname will be set to a system-defined value. */
             hostname?: string;
             /**
              * @description HostnameOverride specifies an explicit override for the pod's hostname as perceived by the pod. This field only specifies the pod's hostname and does not affect its DNS records. When this field is set to a non-empty string: - It takes precedence over the values set in `hostname` and `subdomain`. - The Pod's hostname will be set to this value. - `setHostnameAsFQDN` must be nil or set to false. - `hostNetwork` must be set to false.
              *
-             *     This field must be a valid DNS subdomain as defined in RFC 1123 and contain at most 64 characters. Requires the HostnameOverride feature gate to be enabled.
+             *     This field must be a valid DNS subdomain as defined in RFC 1123 and contain at most 64 characters.
              */
             hostnameOverride?: string;
             /** @description ImagePullSecrets is an optional list of references to secrets in the same namespace to use for pulling any of the images used by this PodSpec. If specified, these secrets will be passed to individual puller implementations for them to use. More info: https://kubernetes.io/docs/concepts/containers/images#specifying-imagepullsecrets-on-a-pod */
@@ -6924,7 +7129,7 @@ export interface components {
                 [key: string]: components["schemas"]["io.k8s.apimachinery.pkg.api.resource.Quantity"];
             };
             /**
-             * @description PreemptionPolicy is the Policy for preempting pods with lower priority. One of Never, PreemptLowerPriority. Defaults to PreemptLowerPriority if unset.
+             * @description PreemptionPolicy is the Policy for preempting pods with lower priority. One of Never, PreemptLowerPriority. When Priority Admission Controller is enabled, it prevents users from setting this field. The admission controller populates this field from PriorityClassName. Defaults to PreemptLowerPriority if unset.
              *
              *     Possible enum values:
              *      - `"Never"` means that pod never preempts other pods with lower priority.
@@ -6977,6 +7182,8 @@ export interface components {
              *     SchedulingGates can only be set at pod creation time, and be removed only afterwards.
              */
             schedulingGates?: components["schemas"]["io.k8s.api.core.v1.PodSchedulingGate"][];
+            /** @description SchedulingGroup provides a reference to the immediate scheduling runtime grouping object that this Pod belongs to. This field is used by the scheduler to identify the group and apply the correct group scheduling policies. The association with a group also impacts other lifecycle aspects of a Pod that are relevant in a wider context of scheduling like preemption, resource attachment, etc. If not specified, the Pod is treated as a single unit in all of these aspects. The group object referenced by this field may not exist at the time the Pod is created. This field is immutable, but a group object with the same name may be recreated with different policies. Doing this during pod scheduling may result in the placement not conforming to the expected policies. */
+            schedulingGroup?: components["schemas"]["io.k8s.api.core.v1.PodSchedulingGroup"];
             /** @description SecurityContext holds pod-level security attributes and common container settings. Optional: Defaults to empty.  See type description for default values of each field. */
             securityContext?: components["schemas"]["io.k8s.api.core.v1.PodSecurityContext"];
             /** @description DeprecatedServiceAccount is a deprecated alias for ServiceAccountName. Deprecated: Use serviceAccountName instead. */
@@ -7000,8 +7207,6 @@ export interface components {
             topologySpreadConstraints?: components["schemas"]["io.k8s.api.core.v1.TopologySpreadConstraint"][];
             /** @description List of volumes that can be mounted by containers belonging to the pod. More info: https://kubernetes.io/docs/concepts/storage/volumes */
             volumes?: components["schemas"]["io.k8s.api.core.v1.Volume"][];
-            /** @description WorkloadRef provides a reference to the Workload object that this Pod belongs to. This field is used by the scheduler to identify the PodGroup and apply the correct group scheduling policies. The Workload object referenced by this field may not exist at the time the Pod is created. This field is immutable, but a Workload object with the same name may be recreated with different policies. Doing this during pod scheduling may result in the placement not conforming to the expected policies. */
-            workloadRef?: components["schemas"]["io.k8s.api.core.v1.WorkloadReference"];
         };
         /** @description PodStatus represents information about the status of a pod. Status may trail the actual state of a system, especially if the node that hosts the pod cannot contact the control plane. */
         "io.k8s.api.core.v1.PodStatus": {
@@ -7025,6 +7230,8 @@ export interface components {
             initContainerStatuses?: components["schemas"]["io.k8s.api.core.v1.ContainerStatus"][];
             /** @description A human readable message indicating details about why the pod is in this condition. */
             message?: string;
+            /** @description NodeAllocatableResourceClaimStatuses contains the status of node-allocatable resources that were allocated for this pod through DRA claims. This includes resources currently reported in v1.Node `status.allocatable` that are not extended resources (see https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/#extended-resources). Examples include "cpu", "memory", "ephemeral-storage", and hugepages. */
+            nodeAllocatableResourceClaimStatuses?: components["schemas"]["io.k8s.api.core.v1.NodeAllocatableResourceClaimStatus"][];
             /** @description nominatedNodeName is set only when this pod preempts other pods on the node, but it cannot be scheduled right away as preemption victims receive their graceful termination periods. This field does not guarantee that the pod will be scheduled on this node. Scheduler may decide to place the pod elsewhere if other nodes become available sooner. Scheduler may also decide to give the resources on this node to a higher priority pod that is created after preemption. As a result, this field may be different than PodSpec.nodeName when the pod is scheduled. */
             nominatedNodeName?: string;
             /**
@@ -7072,23 +7279,8 @@ export interface components {
             resources?: components["schemas"]["io.k8s.api.core.v1.ResourceRequirements"];
             /** @description RFC 3339 date and time at which the object was acknowledged by the Kubelet. This is before the Kubelet pulled the container image(s) for the pod. */
             startTime?: components["schemas"]["io.k8s.apimachinery.pkg.apis.meta.v1.Time"];
-        };
-        /** @description PodStatusResult is a wrapper for PodStatus returned by kubelet that can be encode/decoded */
-        "io.k8s.api.core.v1.PodStatusResult": {
-            /** @description APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources */
-            apiVersion?: string;
-            /** @description Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds */
-            kind?: string;
-            /**
-             * @description Standard object's metadata. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#metadata
-             * @default {}
-             */
-            metadata: components["schemas"]["io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta"];
-            /**
-             * @description Most recently observed status of the pod. This data may not be up to date. Populated by the system. Read-only. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#spec-and-status
-             * @default {}
-             */
-            status: components["schemas"]["io.k8s.api.core.v1.PodStatus"];
+            /** @description volumeHealth contains node-reported health for each volume the pod is using. Populated by the kubelet on the pod's node. */
+            volumeHealth?: components["schemas"]["io.k8s.api.core.v1.PodVolumeHealth"][];
         };
         /** @description PodTemplate describes a template for creating copies of a predefined pod. */
         "io.k8s.api.core.v1.PodTemplate": {
@@ -7133,6 +7325,18 @@ export interface components {
              * @default {}
              */
             spec: components["schemas"]["io.k8s.api.core.v1.PodSpec"];
+        };
+        /** @description PodVolumeHealth contains health information for a volume used by a pod, reported by the CSI node plugin via the kubelet. */
+        "io.k8s.api.core.v1.PodVolumeHealth": {
+            /** @description conditions is the set of adverse conditions reported by the CSI node plugin for this volume on this node. At most 16 conditions may be reported. */
+            healthConditions?: components["schemas"]["io.k8s.api.core.v1.VolumeHealthCondition"][];
+            /** @description lastTransitionTime is when the current set of conditions first appeared. */
+            lastTransitionTime?: components["schemas"]["io.k8s.apimachinery.pkg.apis.meta.v1.Time"];
+            /**
+             * @description name matches an entry in pod.spec.volumes.
+             * @default
+             */
+            name: string;
         };
         /** @description PortStatus represents the error condition of a service port */
         "io.k8s.api.core.v1.PortStatus": {
@@ -7260,6 +7464,11 @@ export interface components {
              * @description defaultMode are the mode bits used to set permissions on created files by default. Must be an octal value between 0000 and 0777 or a decimal value between 0 and 511. YAML accepts both octal and decimal values, JSON requires decimal values for mode bits. Directories within the path are not affected by this setting. This might be in conflict with other options that affect the file mode, like fsGroup, and the result can be other mode bits set.
              */
             defaultMode?: number;
+            /**
+             * Format: int64
+             * @description defaultUser is Optional: The owner UID of the created files by default. The defaultUser field is only used as a fallback when the item-level user field is unset. (Alpha) This field requires the AtomicWriteVolumeUserFields feature gate to be enabled.
+             */
+            defaultUser?: number;
             /** @description sources is the list of volume projections. Each entry in this list handles one source. */
             sources?: components["schemas"]["io.k8s.api.core.v1.VolumeProjection"][];
         };
@@ -7511,6 +7720,8 @@ export interface components {
              *     In future we may want to introduce the PermanentlyUnhealthy Status.
              */
             health?: string;
+            /** @description Message provides human-readable context for Health (e.g. "ECC error count exceeded threshold"). This field is populated by the kubelet when ResourceHealthStatusMessage is enabled if the DRA plugin returns a message, and is null otherwise. */
+            message?: string;
             /**
              * @description ResourceID is the unique identifier of the resource. See the ResourceID type for more information.
              * @default
@@ -7597,7 +7808,7 @@ export interface components {
         /** @description ResourceStatus represents the status of a single resource allocated to a Pod. */
         "io.k8s.api.core.v1.ResourceStatus": {
             /**
-             * @description Name of the resource. Must be unique within the pod and in case of non-DRA resource, match one of the resources from the pod spec. For DRA resources, the value must be "claim:<claim_name>/<request>". When this status is reported about a container, the "claim_name" and "request" must match one of the claims of this container.
+             * @description Name of the resource. Must be unique within the pod and in case of non-DRA resource, match one of the resources from the pod spec. For DRA resources, the value must be "claim:<claim_name>/<request>" when container.resources.claims[*].request is set or "claim:<claim_name>" when container.resources.claims[*].request is empty. For DRA-backed extended resources, "claim:<claim_name>/<request>" is used when the claim name and request name are recorded in pod.status.extendedResourceClaimStatus. When this status is reported about a container, the "claim_name" and "request" must match one of the claims of this container.
              * @default
              */
             name: string;
@@ -7841,6 +8052,11 @@ export interface components {
              * @description defaultMode is Optional: mode bits used to set permissions on created files by default. Must be an octal value between 0000 and 0777 or a decimal value between 0 and 511. YAML accepts both octal and decimal values, JSON requires decimal values for mode bits. Defaults to 0644. Directories within the path are not affected by this setting. This might be in conflict with other options that affect the file mode, like fsGroup, and the result can be other mode bits set.
              */
             defaultMode?: number;
+            /**
+             * Format: int64
+             * @description defaultUser is Optional: The owner UID of the created files by default. The defaultUser field is only used as a fallback when the item-level user field is unset. (Alpha) This field requires the AtomicWriteVolumeUserFields feature gate to be enabled.
+             */
+            defaultUser?: number;
             /** @description items If unspecified, each key-value pair in the Data field of the referenced Secret will be projected into the volume as a file whose name is the key and content is the value. If specified, the listed keys will be projected into the specified paths, and unlisted keys will not be present. If a key is specified which is not present in the Secret, the volume setup will error unless it is marked optional. Paths must be relative and may not contain the '..' path or start with '..'. */
             items?: components["schemas"]["io.k8s.api.core.v1.KeyToPath"][];
             /** @description optional field specify whether the Secret or its keys must be defined */
@@ -7859,7 +8075,7 @@ export interface components {
             /** @description Run container in privileged mode. Processes in privileged containers are essentially equivalent to root on the host. Defaults to false. Note that this field cannot be set when spec.os.name is windows. */
             privileged?: boolean;
             /**
-             * @description procMount denotes the type of proc mount to use for the containers. The default value is Default which uses the container runtime defaults for readonly paths and masked paths. This requires the ProcMountType feature flag to be enabled. Note that this field cannot be set when spec.os.name is windows.
+             * @description procMount denotes the type of proc mount to use for the containers. The default value is Default which uses the container runtime defaults for readonly paths and masked paths. Note that this field cannot be set when spec.os.name is windows.
              *
              *     Possible enum values:
              *      - `"Default"` uses the container runtime defaults for readonly and masked paths for /proc. Most container runtimes mask certain paths in /proc to avoid accidental security exposure of special devices or information.
@@ -7968,6 +8184,11 @@ export interface components {
              * @default
              */
             path: string;
+            /**
+             * Format: int64
+             * @description user is Optional: The owner UID of the created file. If specified, the item-level user field takes precedence over defaultUser. (Alpha) This field requires the AtomicWriteVolumeUserFields feature gate to be enabled.
+             */
+            user?: number;
         };
         /** @description ServiceList holds a list of services. */
         "io.k8s.api.core.v1.ServiceList": {
@@ -8421,7 +8642,7 @@ export interface components {
              *
              *     - Always: the kubelet always attempts to pull the reference. Container creation will fail If the pull fails. - Never: the kubelet never pulls the reference and only uses a local image or artifact. Container creation will fail if the reference isn't present. - IfNotPresent: the kubelet pulls if the reference isn't already present on disk. Container creation will fail if the reference isn't present and the pull fails.
              *
-             *     The volume gets re-resolved if the pod gets deleted and recreated, which means that new remote content will become available on pod recreation. A failure to resolve or pull the image during pod startup will block containers from starting and may add significant latency. Failures will be retried using normal volume backoff and will be reported on the pod reason and message. The types of objects that may be mounted by this volume are defined by the container runtime implementation on a host machine and at minimum must include all valid types supported by the container image field. The OCI object gets mounted in a single directory (spec.containers[*].volumeMounts.mountPath) by merging the manifest layers in the same way as for container images. The volume will be mounted read-only (ro) and non-executable files (noexec). Sub path mounts for containers are not supported (spec.containers[*].volumeMounts.subpath) before 1.33. The field spec.securityContext.fsGroupChangePolicy has no effect on this volume type.
+             *     The volume gets re-resolved if the pod gets deleted and recreated, which means that new remote content will become available on pod recreation. A failure to resolve or pull the image during pod startup will block containers from starting and may add significant latency. Failures will be retried using normal volume backoff and will be reported on the pod reason and message. The types of objects that may be mounted by this volume are defined by the container runtime implementation on a host machine and at minimum must include all valid types supported by the container image field. The OCI object gets mounted in a single directory (spec.containers[*].volumeMounts.mountPath) by merging the manifest layers in the same way as for container images. The volume will be mounted read-only (ro). Sub path mounts for containers are not supported (spec.containers[*].volumeMounts.subpath) before 1.33. The field spec.securityContext.fsGroupChangePolicy has no effect on this volume type.
              */
             image?: components["schemas"]["io.k8s.api.core.v1.ImageVolumeSource"];
             /** @description iscsi represents an ISCSI Disk resource that is attached to a kubelet's host machine and then exposed to the pod. More info: https://kubernetes.io/docs/concepts/storage/volumes/#iscsi */
@@ -8437,7 +8658,7 @@ export interface components {
             persistentVolumeClaim?: components["schemas"]["io.k8s.api.core.v1.PersistentVolumeClaimVolumeSource"];
             /** @description photonPersistentDisk represents a PhotonController persistent disk attached and mounted on kubelets host machine. Deprecated: PhotonPersistentDisk is deprecated and the in-tree photonPersistentDisk type is no longer supported. */
             photonPersistentDisk?: components["schemas"]["io.k8s.api.core.v1.PhotonPersistentDiskVolumeSource"];
-            /** @description portworxVolume represents a portworx volume attached and mounted on kubelets host machine. Deprecated: PortworxVolume is deprecated. All operations for the in-tree portworxVolume type are redirected to the pxd.portworx.com CSI driver when the CSIMigrationPortworx feature-gate is on. */
+            /** @description portworxVolume represents a portworx volume attached and mounted on kubelets host machine. Deprecated: PortworxVolume is deprecated. All operations for the in-tree portworxVolume type are redirected to the pxd.portworx.com CSI driver. */
             portworxVolume?: components["schemas"]["io.k8s.api.core.v1.PortworxVolumeSource"];
             /** @description projected items for all in one resources secrets, configmaps, and downward API */
             projected?: components["schemas"]["io.k8s.api.core.v1.ProjectedVolumeSource"];
@@ -8467,10 +8688,40 @@ export interface components {
              */
             name: string;
         };
+        /** @description VolumeHealthCondition represents an adverse health condition reported for a volume. */
+        "io.k8s.api.core.v1.VolumeHealthCondition": {
+            /** @description message is a human-readable description. Maximum permitted length of a message is 1024 bytes. */
+            message?: string;
+            /**
+             * @description reason is a brief CamelCase machine-parseable reason. Together with status it forms the unique identity of a condition entry. Maximum permitted length of a reason is 256 bytes.
+             * @default
+             */
+            reason: string;
+            /**
+             * @description status is the machine-parseable health category. Possible values: - "Inaccessible": the volume cannot be accessed. - "DataLoss": data loss has been detected on the volume. - "Degraded": the volume is functioning with reduced capability.
+             *
+             *     Possible enum values:
+             *      - `"DataLoss"` indicates data loss has been detected on the volume.
+             *      - `"Degraded"` indicates the volume is functioning but with reduced capability.
+             *      - `"Inaccessible"` indicates the volume cannot be accessed.
+             * @default
+             * @enum {string}
+             */
+            status: "DataLoss" | "Degraded" | "Inaccessible";
+        };
+        /** @description VolumeHealthStatus contains health information for a volume reported by the CSI controller plugin. */
+        "io.k8s.api.core.v1.VolumeHealthStatus": {
+            /** @description conditions is the set of adverse conditions reported by the CSI controller plugin. An empty list means no adverse condition. At most 16 conditions may be reported. */
+            healthConditions?: components["schemas"]["io.k8s.api.core.v1.VolumeHealthCondition"][];
+            /** @description lastTransitionTime is when the current set of conditions first appeared. */
+            lastTransitionTime?: components["schemas"]["io.k8s.apimachinery.pkg.apis.meta.v1.Time"];
+        };
         /** @description VolumeMount describes a mounting of a Volume within a container. */
         "io.k8s.api.core.v1.VolumeMount": {
+            /** @description bindMountOptions is the list of additional bind mount options to apply when mounting this volume into the container. Allowed values are noexec, nodev, and nosuid. These are Linux mount options and have no effect on Windows nodes. This field is not supported with image volumes. This is an alpha field and requires enabling the VolumeBindMountOptions feature gate. */
+            bindMountOptions?: string[];
             /**
-             * @description Path within the container at which the volume should be mounted.  Must not contain ':'.
+             * @description Path within the container at which the volume should be mounted.
              * @default
              */
             mountPath: string;
@@ -8524,6 +8775,8 @@ export interface components {
             readOnly?: boolean;
             /** @description RecursiveReadOnly must be set to Disabled, Enabled, or unspecified (for non-readonly mounts). An IfPossible value in the original VolumeMount must be translated to Disabled or Enabled, depending on the mount result. */
             recursiveReadOnly?: string;
+            /** @description volumeStatus represents volume-type-specific status about the mounted volume. */
+            volumeStatus?: components["schemas"]["io.k8s.api.core.v1.VolumeStatus"];
         };
         /** @description VolumeNodeAffinity defines constraints that limit what nodes this volume can be accessed from. */
         "io.k8s.api.core.v1.VolumeNodeAffinity": {
@@ -8634,7 +8887,7 @@ export interface components {
              *
              *     - Always: the kubelet always attempts to pull the reference. Container creation will fail If the pull fails. - Never: the kubelet never pulls the reference and only uses a local image or artifact. Container creation will fail if the reference isn't present. - IfNotPresent: the kubelet pulls if the reference isn't already present on disk. Container creation will fail if the reference isn't present and the pull fails.
              *
-             *     The volume gets re-resolved if the pod gets deleted and recreated, which means that new remote content will become available on pod recreation. A failure to resolve or pull the image during pod startup will block containers from starting and may add significant latency. Failures will be retried using normal volume backoff and will be reported on the pod reason and message. The types of objects that may be mounted by this volume are defined by the container runtime implementation on a host machine and at minimum must include all valid types supported by the container image field. The OCI object gets mounted in a single directory (spec.containers[*].volumeMounts.mountPath) by merging the manifest layers in the same way as for container images. The volume will be mounted read-only (ro) and non-executable files (noexec). Sub path mounts for containers are not supported (spec.containers[*].volumeMounts.subpath) before 1.33. The field spec.securityContext.fsGroupChangePolicy has no effect on this volume type.
+             *     The volume gets re-resolved if the pod gets deleted and recreated, which means that new remote content will become available on pod recreation. A failure to resolve or pull the image during pod startup will block containers from starting and may add significant latency. Failures will be retried using normal volume backoff and will be reported on the pod reason and message. The types of objects that may be mounted by this volume are defined by the container runtime implementation on a host machine and at minimum must include all valid types supported by the container image field. The OCI object gets mounted in a single directory (spec.containers[*].volumeMounts.mountPath) by merging the manifest layers in the same way as for container images. The volume will be mounted read-only (ro). Sub path mounts for containers are not supported (spec.containers[*].volumeMounts.subpath) before 1.33. The field spec.securityContext.fsGroupChangePolicy has no effect on this volume type.
              */
             image?: components["schemas"]["io.k8s.api.core.v1.ImageVolumeSource"];
             /** @description iscsi represents an ISCSI Disk resource that is attached to a kubelet's host machine and then exposed to the pod. More info: https://kubernetes.io/docs/concepts/storage/volumes/#iscsi */
@@ -8645,7 +8898,7 @@ export interface components {
             persistentVolumeClaim?: components["schemas"]["io.k8s.api.core.v1.PersistentVolumeClaimVolumeSource"];
             /** @description photonPersistentDisk represents a PhotonController persistent disk attached and mounted on kubelets host machine. Deprecated: PhotonPersistentDisk is deprecated and the in-tree photonPersistentDisk type is no longer supported. */
             photonPersistentDisk?: components["schemas"]["io.k8s.api.core.v1.PhotonPersistentDiskVolumeSource"];
-            /** @description portworxVolume represents a portworx volume attached and mounted on kubelets host machine. Deprecated: PortworxVolume is deprecated. All operations for the in-tree portworxVolume type are redirected to the pxd.portworx.com CSI driver when the CSIMigrationPortworx feature-gate is on. */
+            /** @description portworxVolume represents a portworx volume attached and mounted on kubelets host machine. Deprecated: PortworxVolume is deprecated. All operations for the in-tree portworxVolume type are redirected to the pxd.portworx.com CSI driver. */
             portworxVolume?: components["schemas"]["io.k8s.api.core.v1.PortworxVolumeSource"];
             /** @description projected items for all in one resources secrets, configmaps, and downward API */
             projected?: components["schemas"]["io.k8s.api.core.v1.ProjectedVolumeSource"];
@@ -8661,6 +8914,11 @@ export interface components {
             storageos?: components["schemas"]["io.k8s.api.core.v1.StorageOSVolumeSource"];
             /** @description vsphereVolume represents a vSphere volume attached and mounted on kubelets host machine. Deprecated: VsphereVolume is deprecated. All operations for the in-tree vsphereVolume type are redirected to the csi.vsphere.vmware.com CSI driver. */
             vsphereVolume?: components["schemas"]["io.k8s.api.core.v1.VsphereVirtualDiskVolumeSource"];
+        };
+        /** @description VolumeStatus represents the status of a mounted volume. At most one of its members must be specified. */
+        "io.k8s.api.core.v1.VolumeStatus": {
+            /** @description image represents an OCI object (a container image or artifact) pulled and mounted on the kubelet's host machine. */
+            image?: components["schemas"]["io.k8s.api.core.v1.ImageVolumeStatus"];
         };
         /** @description Represents a vSphere volume resource. */
         "io.k8s.api.core.v1.VsphereVirtualDiskVolumeSource": {
@@ -8700,21 +8958,6 @@ export interface components {
             hostProcess?: boolean;
             /** @description The UserName in Windows to run the entrypoint of the container process. Defaults to the user specified in image metadata if unspecified. May also be set in PodSecurityContext. If set in both SecurityContext and PodSecurityContext, the value specified in SecurityContext takes precedence. */
             runAsUserName?: string;
-        };
-        /** @description WorkloadReference identifies the Workload object and PodGroup membership that a Pod belongs to. The scheduler uses this information to apply workload-aware scheduling semantics. */
-        "io.k8s.api.core.v1.WorkloadReference": {
-            /**
-             * @description Name defines the name of the Workload object this Pod belongs to. Workload must be in the same namespace as the Pod. If it doesn't match any existing Workload, the Pod will remain unschedulable until a Workload object is created and observed by the kube-scheduler. It must be a DNS subdomain.
-             * @default
-             */
-            name: string;
-            /**
-             * @description PodGroup is the name of the PodGroup within the Workload that this Pod belongs to. If it doesn't match any existing PodGroup within the Workload, the Pod will remain unschedulable until the Workload object is recreated and observed by the kube-scheduler. It must be a DNS label.
-             * @default
-             */
-            podGroup: string;
-            /** @description PodGroupReplicaKey specifies the replica key of the PodGroup to which this Pod belongs. It is used to distinguish pods belonging to different replicas of the same pod group. The pod group policy is applied separately to each replica. When set, it must be a DNS label. */
-            podGroupReplicaKey?: string;
         };
         /**
          * @description Quantity is a fixed-point representation of a number. It provides convenient marshaling/unmarshaling in JSON and YAML, in addition to String() and AsInt64() accessors.
@@ -9088,6 +9331,12 @@ export interface components {
             resourceVersion?: string;
             /** @description Deprecated: selfLink is a legacy read-only field that is no longer populated by the system. */
             selfLink?: string;
+            /**
+             * @description shardInfo is set when the list is a filtered subset of the full collection, as selected by a shard selector on the request. It echoes back the selector so clients can verify which shard they received and merge sharded responses. Clients should not cache sharded list responses as a full representation of the collection.
+             *
+             *     This is an alpha field and requires enabling the ShardedListAndWatch feature gate.
+             */
+            shardInfo?: components["schemas"]["io.k8s.apimachinery.pkg.apis.meta.v1.ShardInfo"];
         };
         /** @description ListOptions is the query options to a standard REST list call. */
         "io.k8s.apimachinery.pkg.apis.meta.v1.ListOptions": {
@@ -9142,6 +9391,31 @@ export interface components {
              *     Defaults to true if `resourceVersion=""` or `resourceVersion="0"` (for backward compatibility reasons) and to false otherwise.
              */
             sendInitialEvents?: boolean;
+            /**
+             * @description shardSelector restricts the list of returned objects using a CEL-based shard selector expression. The format uses the shardRange() function combined with || (logical OR) to specify one or more hash ranges:
+             *
+             *       shardRange(object.metadata.uid, '0x0', '0x8000000000000000')
+             *       shardRange(object.metadata.uid, '0x0', '0x8000000000000000') || shardRange(object.metadata.uid, '0x8000000000000000', '0x10000000000000000')
+             *
+             *     Field paths use CEL-style object-rooted syntax (e.g. "object.metadata.uid"), NOT the fieldSelector format ("metadata.uid"). Currently supported paths:
+             *       - object.metadata.uid
+             *       - object.metadata.namespace
+             *
+             *     hexStart and hexEnd are single-quoted CEL string literals with a '0x' prefix, defining the inclusive lower and exclusive upper bounds over the 64-bit FNV-1a hash space. The full range is [0x0, 0x10000000000000000), where the exclusive upper bound equals 2^64.
+             *
+             *     Examples:
+             *       2-shard split:
+             *         shard 0: shardRange(object.metadata.uid, '0x0000000000000000', '0x8000000000000000')
+             *         shard 1: shardRange(object.metadata.uid, '0x8000000000000000', '0x10000000000000000')
+             *       4-shard split:
+             *         shard 0: shardRange(object.metadata.uid, '0x0000000000000000', '0x4000000000000000')
+             *         shard 1: shardRange(object.metadata.uid, '0x4000000000000000', '0x8000000000000000')
+             *         shard 2: shardRange(object.metadata.uid, '0x8000000000000000', '0xc000000000000000')
+             *         shard 3: shardRange(object.metadata.uid, '0xc000000000000000', '0x10000000000000000')
+             *
+             *     This is an alpha field and requires enabling the ShardedListAndWatch feature gate.
+             */
+            shardSelector?: string;
             /**
              * Format: int64
              * @description Timeout for the list/watch call. This limits the duration of the call, regardless of any activity or inactivity.
@@ -9335,6 +9609,14 @@ export interface components {
              * @default
              */
             serverAddress: string;
+        };
+        /** @description ShardInfo describes the shard selector that was applied to produce a list response. Its presence on a list response indicates the list is a filtered subset. */
+        "io.k8s.apimachinery.pkg.apis.meta.v1.ShardInfo": {
+            /**
+             * @description selector is the shard selector string from the request, echoed back so clients can verify which shard they received and merge responses from multiple shards.
+             * @default
+             */
+            selector: string;
         };
         /** @description Status is a return value for calls that don't return other objects. */
         "io.k8s.apimachinery.pkg.apis.meta.v1.Status": {
@@ -9535,7 +9817,7 @@ export interface components {
          *     // Internal package:
          *
          *     	type MyAPIObject struct {
-         *     		runtime.TypeMeta `json:",inline"`
+         *     		runtime.TypeMeta `json:""`
          *     		MyPlugin runtime.Object `json:"myPlugin"`
          *     	}
          *
@@ -9546,7 +9828,7 @@ export interface components {
          *     // External package:
          *
          *     	type MyAPIObject struct {
-         *     		runtime.TypeMeta `json:",inline"`
+         *     		runtime.TypeMeta `json:""`
          *     		MyPlugin runtime.RawExtension `json:"myPlugin"`
          *     	}
          *
@@ -9572,7 +9854,7 @@ export interface components {
          * @description TypeMeta is shared by all top level objects. The proper way to use it is to inline it in your type, like this:
          *
          *     	type MyAwesomeAPIObject struct {
-         *     	     runtime.TypeMeta    `json:",inline"`
+         *     	     runtime.TypeMeta    `json:""`
          *     	     ... // other fields
          *     	}
          *

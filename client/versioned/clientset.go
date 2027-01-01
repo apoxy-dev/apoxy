@@ -40,7 +40,7 @@ import (
 )
 
 type Interface interface {
-	Discovery() discovery.DiscoveryInterface
+	Discovery() discovery.DiscoveryInterfaces
 	ComputeV1alpha1() computev1alpha1.ComputeV1alpha1Interface
 	ControllersV1alpha1() controllersv1alpha1.ControllersV1alpha1Interface
 	CoordinationV1() coordinationv1.CoordinationV1Interface
@@ -140,7 +140,7 @@ func (c *Clientset) VpcV1alpha1() vpcv1alpha1.VpcV1alpha1Interface {
 }
 
 // Discovery retrieves the DiscoveryClient
-func (c *Clientset) Discovery() discovery.DiscoveryInterface {
+func (c *Clientset) Discovery() discovery.DiscoveryInterfaces {
 	if c == nil {
 		return nil
 	}

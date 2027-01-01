@@ -7,10 +7,9 @@ set -o pipefail
 ROOT_DIR="$(git rev-parse --show-toplevel)"
 
 # Configurable variables
-CODEGEN_VERSION=v0.35.4 # Match client-go in go.mod so the informers compile.
-# The kube-openapi version in go.mod adds defaults to some list items
-# and map values even when the API types specify none.
-OPENAPI_GEN_VERSION=v0.0.0-20261124193638-7c5f465a2be7
+CODEGEN_VERSION=v0.37.4 # Match client-go in go.mod so the informers compile.
+# The generated code imports kube-openapi. Match its version in go.mod.
+OPENAPI_GEN_VERSION=v0.0.0-20260721132016-d427ff9ee9ad
 BOILERPLATE_FILE="${ROOT_DIR}/codegen/boilerplate.go.txt"
 
 echo "Generating deepcopy helpers..."

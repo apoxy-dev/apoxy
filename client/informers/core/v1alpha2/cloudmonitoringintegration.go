@@ -27,16 +27,45 @@ import (
 	versioned "github.com/apoxy-dev/apoxy/client/versioned"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	runtime "k8s.io/apimachinery/pkg/runtime"
+	schema "k8s.io/apimachinery/pkg/runtime/schema"
 	watch "k8s.io/apimachinery/pkg/watch"
 	cache "k8s.io/client-go/tools/cache"
 )
 
 // CloudMonitoringIntegrationInformer provides access to a shared informer and lister for
-// CloudMonitoringIntegrations.
+// CloudMonitoringIntegrations. Prefer using the type-safe variant (see [TypedCloudMonitoringIntegrationInformer]).
 type CloudMonitoringIntegrationInformer interface {
 	Informer() cache.SharedIndexInformer
 	Lister() corev1alpha2.CloudMonitoringIntegrationLister
 }
+
+// TypedCloudMonitoringIntegrationInformer provides access to a shared informer and lister for
+// CloudMonitoringIntegrations, including the type-safe TypedInformer variant.
+// It is a superset of CloudMonitoringIntegrationInformer.
+type TypedCloudMonitoringIntegrationInformer interface {
+	Informer() cache.SharedIndexInformer
+	TypedInformer() CloudMonitoringIntegrationIndexInformer
+	Lister() corev1alpha2.CloudMonitoringIntegrationLister
+}
+
+// CloudMonitoringIntegrationIndexInformer is a wrapper around the underlying [cache.SharedIndexInformer]
+// with type-safe variants of several methods.
+type CloudMonitoringIntegrationIndexInformer cache.TypedSharedIndexInformer[*apicorev1alpha2.CloudMonitoringIntegration]
+
+// CloudMonitoringIntegrationHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerFuncs] for CloudMonitoringIntegration.
+type CloudMonitoringIntegrationHandlerFuncs = cache.TypedResourceEventHandlerFuncs[*apicorev1alpha2.CloudMonitoringIntegration]
+
+// CloudMonitoringIntegrationDetailedHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerDetailedFuncs] for CloudMonitoringIntegration.
+type CloudMonitoringIntegrationDetailedHandlerFuncs = cache.TypedResourceEventHandlerDetailedFuncs[*apicorev1alpha2.CloudMonitoringIntegration]
+
+// CloudMonitoringIntegrationFilteringHandler is a specialization of [cache.TypedFilteringResourceEventHandler] for CloudMonitoringIntegration.
+type CloudMonitoringIntegrationFilteringHandler = cache.TypedFilteringResourceEventHandler[*apicorev1alpha2.CloudMonitoringIntegration]
+
+// CloudMonitoringIntegrationIndexers is a specialization of [cache.TypedIndexers] for CloudMonitoringIntegration.
+type CloudMonitoringIntegrationIndexers = cache.TypedIndexers[*apicorev1alpha2.CloudMonitoringIntegration]
+
+// DeletedCloudMonitoringIntegration is a specialization of [cache.DeletedObject] for CloudMonitoringIntegration.
+type DeletedCloudMonitoringIntegration = cache.DeletedObject[*apicorev1alpha2.CloudMonitoringIntegration]
 
 type cloudMonitoringIntegrationInformer struct {
 	factory          internalinterfaces.SharedInformerFactory
@@ -46,55 +75,132 @@ type cloudMonitoringIntegrationInformer struct {
 // NewCloudMonitoringIntegrationInformer constructs a new informer for CloudMonitoringIntegration type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedCloudMonitoringIntegrationInformer]).
 func NewCloudMonitoringIntegrationInformer(client versioned.Interface, resyncPeriod time.Duration, indexers cache.Indexers) cache.SharedIndexInformer {
-	return NewFilteredCloudMonitoringIntegrationInformer(client, resyncPeriod, indexers, nil)
+	return NewCloudMonitoringIntegrationInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers})
+}
+
+// NewTypedCloudMonitoringIntegrationInformer constructs a new informer for CloudMonitoringIntegration type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedCloudMonitoringIntegrationInformer(client versioned.Interface, resyncPeriod time.Duration, indexers CloudMonitoringIntegrationIndexers) CloudMonitoringIntegrationIndexInformer {
+	return NewTypedCloudMonitoringIntegrationInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers)})
 }
 
 // NewFilteredCloudMonitoringIntegrationInformer constructs a new informer for CloudMonitoringIntegration type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedFilteredCloudMonitoringIntegrationInformer]).
 func NewFilteredCloudMonitoringIntegrationInformer(client versioned.Interface, resyncPeriod time.Duration, indexers cache.Indexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) cache.SharedIndexInformer {
-	return cache.NewSharedIndexInformer(
+	return NewTypedCloudMonitoringIntegrationInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers, TweakListOptions: tweakListOptions})
+}
+
+// NewTypedFilteredCloudMonitoringIntegrationInformer constructs a new informer for CloudMonitoringIntegration type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedFilteredCloudMonitoringIntegrationInformer(client versioned.Interface, resyncPeriod time.Duration, indexers CloudMonitoringIntegrationIndexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) CloudMonitoringIntegrationIndexInformer {
+	return NewTypedCloudMonitoringIntegrationInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers), TweakListOptions: tweakListOptions})
+}
+
+// NewCloudMonitoringIntegrationInformerWithOptions constructs a new informer for CloudMonitoringIntegration type with additional options.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedCloudMonitoringIntegrationInformerWithOptions]).
+func NewCloudMonitoringIntegrationInformerWithOptions(client versioned.Interface, options internalinterfaces.InformerOptions) cache.SharedIndexInformer {
+	return NewTypedCloudMonitoringIntegrationInformerWithOptions(client, options)
+}
+
+// NewTypedCloudMonitoringIntegrationInformerWithOptions constructs a new informer for CloudMonitoringIntegration type with additional options.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedCloudMonitoringIntegrationInformerWithOptions(client versioned.Interface, options internalinterfaces.InformerOptions) CloudMonitoringIntegrationIndexInformer {
+	gvr := schema.GroupVersionResource{Group: "core.apoxy.dev", Version: "v1alpha2", Resource: "cloudmonitoringintegrations"}
+	identifier := options.InformerName.WithResource(gvr)
+	tweakListOptions := options.TweakListOptions
+	return cache.NewTypedSharedIndexInformer[*apicorev1alpha2.CloudMonitoringIntegration](cache.NewSharedIndexInformerWithOptions(
 		cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
-			ListFunc: func(options v1.ListOptions) (runtime.Object, error) {
+			ListFunc: func(opts v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.CoreV1alpha2().CloudMonitoringIntegrations().List(context.Background(), options)
+				return client.CoreV1alpha2().CloudMonitoringIntegrations().List(context.Background(), opts)
 			},
-			WatchFunc: func(options v1.ListOptions) (watch.Interface, error) {
+			WatchFunc: func(opts v1.ListOptions) (watch.Interface, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.CoreV1alpha2().CloudMonitoringIntegrations().Watch(context.Background(), options)
+				return client.CoreV1alpha2().CloudMonitoringIntegrations().Watch(context.Background(), opts)
 			},
-			ListWithContextFunc: func(ctx context.Context, options v1.ListOptions) (runtime.Object, error) {
+			ListWithContextFunc: func(ctx context.Context, opts v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.CoreV1alpha2().CloudMonitoringIntegrations().List(ctx, options)
+				return client.CoreV1alpha2().CloudMonitoringIntegrations().List(ctx, opts)
 			},
-			WatchFuncWithContext: func(ctx context.Context, options v1.ListOptions) (watch.Interface, error) {
+			WatchFuncWithContext: func(ctx context.Context, opts v1.ListOptions) (watch.Interface, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.CoreV1alpha2().CloudMonitoringIntegrations().Watch(ctx, options)
+				return client.CoreV1alpha2().CloudMonitoringIntegrations().Watch(ctx, opts)
 			},
 		}, client),
 		&apicorev1alpha2.CloudMonitoringIntegration{},
-		resyncPeriod,
-		indexers,
-	)
+		cache.SharedIndexInformerOptions{
+			ResyncPeriod: options.ResyncPeriod,
+			Indexers:     options.Indexers,
+			Identifier:   identifier,
+		},
+	))
 }
 
 func (f *cloudMonitoringIntegrationInformer) defaultInformer(client versioned.Interface, resyncPeriod time.Duration) cache.SharedIndexInformer {
-	return NewFilteredCloudMonitoringIntegrationInformer(client, resyncPeriod, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, f.tweakListOptions)
+	return NewTypedCloudMonitoringIntegrationInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, InformerName: f.factory.InformerName(), TweakListOptions: f.tweakListOptions})
 }
 
 func (f *cloudMonitoringIntegrationInformer) Informer() cache.SharedIndexInformer {
-	return f.factory.InformerFor(&apicorev1alpha2.CloudMonitoringIntegration{}, f.defaultInformer)
+	return f.TypedInformer()
+}
+
+func (f *cloudMonitoringIntegrationInformer) TypedInformer() CloudMonitoringIntegrationIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apicorev1alpha2.CloudMonitoringIntegration](f.factory.InformerFor(&apicorev1alpha2.CloudMonitoringIntegration{}, f.defaultInformer))
 }
 
 func (f *cloudMonitoringIntegrationInformer) Lister() corev1alpha2.CloudMonitoringIntegrationLister {
 	return corev1alpha2.NewCloudMonitoringIntegrationLister(f.Informer().GetIndexer())
+}
+
+// ToTypedCloudMonitoringIntegrationInformer converts an untyped informer into a TypedCloudMonitoringIntegrationInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *CloudMonitoringIntegration. If that is not the case, calling type-safe methods of the returned
+// TypedCloudMonitoringIntegrationInformer leads to runtime panics. A safer alternative is to pass
+// around a TypedCloudMonitoringIntegrationInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToTypedCloudMonitoringIntegrationInformer(informer CloudMonitoringIntegrationInformer) TypedCloudMonitoringIntegrationInformer {
+	if informer, ok := informer.(TypedCloudMonitoringIntegrationInformer); ok {
+		return informer
+	}
+	return &cloudMonitoringIntegrationTypedInformerAdapter{informer}
+}
+
+type cloudMonitoringIntegrationTypedInformerAdapter struct {
+	CloudMonitoringIntegrationInformer
+}
+
+func (a *cloudMonitoringIntegrationTypedInformerAdapter) TypedInformer() CloudMonitoringIntegrationIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apicorev1alpha2.CloudMonitoringIntegration](a.Informer())
+}
+
+// ToCloudMonitoringIntegrationIndexInformer converts an untyped informer into a CloudMonitoringIntegrationIndexInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *CloudMonitoringIntegration. If that is not the case, calling type-safe methods of the returned
+// CloudMonitoringIntegrationIndexInformer leads to runtime panics. A safer alternative is to pass
+// around a CloudMonitoringIntegrationIndexInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToCloudMonitoringIntegrationIndexInformer(informer cache.SharedIndexInformer) CloudMonitoringIntegrationIndexInformer {
+	if informer, ok := informer.(CloudMonitoringIntegrationIndexInformer); ok {
+		return informer
+	}
+	return cache.NewTypedSharedIndexInformer[*apicorev1alpha2.CloudMonitoringIntegration](informer)
 }

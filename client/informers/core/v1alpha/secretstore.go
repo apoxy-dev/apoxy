@@ -27,16 +27,45 @@ import (
 	versioned "github.com/apoxy-dev/apoxy/client/versioned"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	runtime "k8s.io/apimachinery/pkg/runtime"
+	schema "k8s.io/apimachinery/pkg/runtime/schema"
 	watch "k8s.io/apimachinery/pkg/watch"
 	cache "k8s.io/client-go/tools/cache"
 )
 
 // SecretStoreInformer provides access to a shared informer and lister for
-// SecretStores.
+// SecretStores. Prefer using the type-safe variant (see [TypedSecretStoreInformer]).
 type SecretStoreInformer interface {
 	Informer() cache.SharedIndexInformer
 	Lister() corev1alpha.SecretStoreLister
 }
+
+// TypedSecretStoreInformer provides access to a shared informer and lister for
+// SecretStores, including the type-safe TypedInformer variant.
+// It is a superset of SecretStoreInformer.
+type TypedSecretStoreInformer interface {
+	Informer() cache.SharedIndexInformer
+	TypedInformer() SecretStoreIndexInformer
+	Lister() corev1alpha.SecretStoreLister
+}
+
+// SecretStoreIndexInformer is a wrapper around the underlying [cache.SharedIndexInformer]
+// with type-safe variants of several methods.
+type SecretStoreIndexInformer cache.TypedSharedIndexInformer[*apicorev1alpha.SecretStore]
+
+// SecretStoreHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerFuncs] for SecretStore.
+type SecretStoreHandlerFuncs = cache.TypedResourceEventHandlerFuncs[*apicorev1alpha.SecretStore]
+
+// SecretStoreDetailedHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerDetailedFuncs] for SecretStore.
+type SecretStoreDetailedHandlerFuncs = cache.TypedResourceEventHandlerDetailedFuncs[*apicorev1alpha.SecretStore]
+
+// SecretStoreFilteringHandler is a specialization of [cache.TypedFilteringResourceEventHandler] for SecretStore.
+type SecretStoreFilteringHandler = cache.TypedFilteringResourceEventHandler[*apicorev1alpha.SecretStore]
+
+// SecretStoreIndexers is a specialization of [cache.TypedIndexers] for SecretStore.
+type SecretStoreIndexers = cache.TypedIndexers[*apicorev1alpha.SecretStore]
+
+// DeletedSecretStore is a specialization of [cache.DeletedObject] for SecretStore.
+type DeletedSecretStore = cache.DeletedObject[*apicorev1alpha.SecretStore]
 
 type secretStoreInformer struct {
 	factory          internalinterfaces.SharedInformerFactory
@@ -46,55 +75,132 @@ type secretStoreInformer struct {
 // NewSecretStoreInformer constructs a new informer for SecretStore type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedSecretStoreInformer]).
 func NewSecretStoreInformer(client versioned.Interface, resyncPeriod time.Duration, indexers cache.Indexers) cache.SharedIndexInformer {
-	return NewFilteredSecretStoreInformer(client, resyncPeriod, indexers, nil)
+	return NewSecretStoreInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers})
+}
+
+// NewTypedSecretStoreInformer constructs a new informer for SecretStore type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedSecretStoreInformer(client versioned.Interface, resyncPeriod time.Duration, indexers SecretStoreIndexers) SecretStoreIndexInformer {
+	return NewTypedSecretStoreInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers)})
 }
 
 // NewFilteredSecretStoreInformer constructs a new informer for SecretStore type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedFilteredSecretStoreInformer]).
 func NewFilteredSecretStoreInformer(client versioned.Interface, resyncPeriod time.Duration, indexers cache.Indexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) cache.SharedIndexInformer {
-	return cache.NewSharedIndexInformer(
+	return NewTypedSecretStoreInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers, TweakListOptions: tweakListOptions})
+}
+
+// NewTypedFilteredSecretStoreInformer constructs a new informer for SecretStore type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedFilteredSecretStoreInformer(client versioned.Interface, resyncPeriod time.Duration, indexers SecretStoreIndexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) SecretStoreIndexInformer {
+	return NewTypedSecretStoreInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers), TweakListOptions: tweakListOptions})
+}
+
+// NewSecretStoreInformerWithOptions constructs a new informer for SecretStore type with additional options.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedSecretStoreInformerWithOptions]).
+func NewSecretStoreInformerWithOptions(client versioned.Interface, options internalinterfaces.InformerOptions) cache.SharedIndexInformer {
+	return NewTypedSecretStoreInformerWithOptions(client, options)
+}
+
+// NewTypedSecretStoreInformerWithOptions constructs a new informer for SecretStore type with additional options.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedSecretStoreInformerWithOptions(client versioned.Interface, options internalinterfaces.InformerOptions) SecretStoreIndexInformer {
+	gvr := schema.GroupVersionResource{Group: "core.apoxy.dev", Version: "v1alpha", Resource: "secretstores"}
+	identifier := options.InformerName.WithResource(gvr)
+	tweakListOptions := options.TweakListOptions
+	return cache.NewTypedSharedIndexInformer[*apicorev1alpha.SecretStore](cache.NewSharedIndexInformerWithOptions(
 		cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
-			ListFunc: func(options v1.ListOptions) (runtime.Object, error) {
+			ListFunc: func(opts v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.CoreV1alpha().SecretStores().List(context.Background(), options)
+				return client.CoreV1alpha().SecretStores().List(context.Background(), opts)
 			},
-			WatchFunc: func(options v1.ListOptions) (watch.Interface, error) {
+			WatchFunc: func(opts v1.ListOptions) (watch.Interface, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.CoreV1alpha().SecretStores().Watch(context.Background(), options)
+				return client.CoreV1alpha().SecretStores().Watch(context.Background(), opts)
 			},
-			ListWithContextFunc: func(ctx context.Context, options v1.ListOptions) (runtime.Object, error) {
+			ListWithContextFunc: func(ctx context.Context, opts v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.CoreV1alpha().SecretStores().List(ctx, options)
+				return client.CoreV1alpha().SecretStores().List(ctx, opts)
 			},
-			WatchFuncWithContext: func(ctx context.Context, options v1.ListOptions) (watch.Interface, error) {
+			WatchFuncWithContext: func(ctx context.Context, opts v1.ListOptions) (watch.Interface, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.CoreV1alpha().SecretStores().Watch(ctx, options)
+				return client.CoreV1alpha().SecretStores().Watch(ctx, opts)
 			},
 		}, client),
 		&apicorev1alpha.SecretStore{},
-		resyncPeriod,
-		indexers,
-	)
+		cache.SharedIndexInformerOptions{
+			ResyncPeriod: options.ResyncPeriod,
+			Indexers:     options.Indexers,
+			Identifier:   identifier,
+		},
+	))
 }
 
 func (f *secretStoreInformer) defaultInformer(client versioned.Interface, resyncPeriod time.Duration) cache.SharedIndexInformer {
-	return NewFilteredSecretStoreInformer(client, resyncPeriod, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, f.tweakListOptions)
+	return NewTypedSecretStoreInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, InformerName: f.factory.InformerName(), TweakListOptions: f.tweakListOptions})
 }
 
 func (f *secretStoreInformer) Informer() cache.SharedIndexInformer {
-	return f.factory.InformerFor(&apicorev1alpha.SecretStore{}, f.defaultInformer)
+	return f.TypedInformer()
+}
+
+func (f *secretStoreInformer) TypedInformer() SecretStoreIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apicorev1alpha.SecretStore](f.factory.InformerFor(&apicorev1alpha.SecretStore{}, f.defaultInformer))
 }
 
 func (f *secretStoreInformer) Lister() corev1alpha.SecretStoreLister {
 	return corev1alpha.NewSecretStoreLister(f.Informer().GetIndexer())
+}
+
+// ToTypedSecretStoreInformer converts an untyped informer into a TypedSecretStoreInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *SecretStore. If that is not the case, calling type-safe methods of the returned
+// TypedSecretStoreInformer leads to runtime panics. A safer alternative is to pass
+// around a TypedSecretStoreInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToTypedSecretStoreInformer(informer SecretStoreInformer) TypedSecretStoreInformer {
+	if informer, ok := informer.(TypedSecretStoreInformer); ok {
+		return informer
+	}
+	return &secretStoreTypedInformerAdapter{informer}
+}
+
+type secretStoreTypedInformerAdapter struct {
+	SecretStoreInformer
+}
+
+func (a *secretStoreTypedInformerAdapter) TypedInformer() SecretStoreIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apicorev1alpha.SecretStore](a.Informer())
+}
+
+// ToSecretStoreIndexInformer converts an untyped informer into a SecretStoreIndexInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *SecretStore. If that is not the case, calling type-safe methods of the returned
+// SecretStoreIndexInformer leads to runtime panics. A safer alternative is to pass
+// around a SecretStoreIndexInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToSecretStoreIndexInformer(informer cache.SharedIndexInformer) SecretStoreIndexInformer {
+	if informer, ok := informer.(SecretStoreIndexInformer); ok {
+		return informer
+	}
+	return cache.NewTypedSharedIndexInformer[*apicorev1alpha.SecretStore](informer)
 }

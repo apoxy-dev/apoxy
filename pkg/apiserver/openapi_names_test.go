@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/stretchr/testify/require"
 	"k8s.io/kube-openapi/pkg/util"
@@ -35,4 +36,18 @@ func TestOpenAPINameOfEachKind(t *testing.T) {
 		})
 	}
 	require.NotZero(t, kinds)
+}
+
+func TestOpenAPIPropertyNames(t *testing.T) {
+	definitions := apoxyopenapi.GetOpenAPIDefinitions(func(string) spec.Ref { return spec.Ref{} })
+	for name, definition := range definitions {
+		// A check for "github.com/apoxy-dev/" would skip MetricSeriesSet.
+		// Its OpenAPI name starts with "com.github.apoxy-dev".
+		if !strings.Contains(name, "apoxy-dev") {
+			continue
+		}
+		for property := range definition.Schema.Properties {
+			require.True(t, unicode.IsLower(rune(property[0])), "property %s of %s", property, name)
+		}
+	}
 }

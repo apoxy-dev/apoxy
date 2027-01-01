@@ -27,16 +27,45 @@ import (
 	versioned "github.com/apoxy-dev/apoxy/client/versioned"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	runtime "k8s.io/apimachinery/pkg/runtime"
+	schema "k8s.io/apimachinery/pkg/runtime/schema"
 	watch "k8s.io/apimachinery/pkg/watch"
 	cache "k8s.io/client-go/tools/cache"
 )
 
 // VPCServiceInformer provides access to a shared informer and lister for
-// VPCServices.
+// VPCServices. Prefer using the type-safe variant (see [TypedVPCServiceInformer]).
 type VPCServiceInformer interface {
 	Informer() cache.SharedIndexInformer
 	Lister() vpcv1alpha1.VPCServiceLister
 }
+
+// TypedVPCServiceInformer provides access to a shared informer and lister for
+// VPCServices, including the type-safe TypedInformer variant.
+// It is a superset of VPCServiceInformer.
+type TypedVPCServiceInformer interface {
+	Informer() cache.SharedIndexInformer
+	TypedInformer() VPCServiceIndexInformer
+	Lister() vpcv1alpha1.VPCServiceLister
+}
+
+// VPCServiceIndexInformer is a wrapper around the underlying [cache.SharedIndexInformer]
+// with type-safe variants of several methods.
+type VPCServiceIndexInformer cache.TypedSharedIndexInformer[*apivpcv1alpha1.VPCService]
+
+// VPCServiceHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerFuncs] for VPCService.
+type VPCServiceHandlerFuncs = cache.TypedResourceEventHandlerFuncs[*apivpcv1alpha1.VPCService]
+
+// VPCServiceDetailedHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerDetailedFuncs] for VPCService.
+type VPCServiceDetailedHandlerFuncs = cache.TypedResourceEventHandlerDetailedFuncs[*apivpcv1alpha1.VPCService]
+
+// VPCServiceFilteringHandler is a specialization of [cache.TypedFilteringResourceEventHandler] for VPCService.
+type VPCServiceFilteringHandler = cache.TypedFilteringResourceEventHandler[*apivpcv1alpha1.VPCService]
+
+// VPCServiceIndexers is a specialization of [cache.TypedIndexers] for VPCService.
+type VPCServiceIndexers = cache.TypedIndexers[*apivpcv1alpha1.VPCService]
+
+// DeletedVPCService is a specialization of [cache.DeletedObject] for VPCService.
+type DeletedVPCService = cache.DeletedObject[*apivpcv1alpha1.VPCService]
 
 type vPCServiceInformer struct {
 	factory          internalinterfaces.SharedInformerFactory
@@ -46,55 +75,132 @@ type vPCServiceInformer struct {
 // NewVPCServiceInformer constructs a new informer for VPCService type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedVPCServiceInformer]).
 func NewVPCServiceInformer(client versioned.Interface, resyncPeriod time.Duration, indexers cache.Indexers) cache.SharedIndexInformer {
-	return NewFilteredVPCServiceInformer(client, resyncPeriod, indexers, nil)
+	return NewVPCServiceInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers})
+}
+
+// NewTypedVPCServiceInformer constructs a new informer for VPCService type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedVPCServiceInformer(client versioned.Interface, resyncPeriod time.Duration, indexers VPCServiceIndexers) VPCServiceIndexInformer {
+	return NewTypedVPCServiceInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers)})
 }
 
 // NewFilteredVPCServiceInformer constructs a new informer for VPCService type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedFilteredVPCServiceInformer]).
 func NewFilteredVPCServiceInformer(client versioned.Interface, resyncPeriod time.Duration, indexers cache.Indexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) cache.SharedIndexInformer {
-	return cache.NewSharedIndexInformer(
+	return NewTypedVPCServiceInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers, TweakListOptions: tweakListOptions})
+}
+
+// NewTypedFilteredVPCServiceInformer constructs a new informer for VPCService type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedFilteredVPCServiceInformer(client versioned.Interface, resyncPeriod time.Duration, indexers VPCServiceIndexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) VPCServiceIndexInformer {
+	return NewTypedVPCServiceInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers), TweakListOptions: tweakListOptions})
+}
+
+// NewVPCServiceInformerWithOptions constructs a new informer for VPCService type with additional options.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedVPCServiceInformerWithOptions]).
+func NewVPCServiceInformerWithOptions(client versioned.Interface, options internalinterfaces.InformerOptions) cache.SharedIndexInformer {
+	return NewTypedVPCServiceInformerWithOptions(client, options)
+}
+
+// NewTypedVPCServiceInformerWithOptions constructs a new informer for VPCService type with additional options.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedVPCServiceInformerWithOptions(client versioned.Interface, options internalinterfaces.InformerOptions) VPCServiceIndexInformer {
+	gvr := schema.GroupVersionResource{Group: "vpc.apoxy.dev", Version: "v1alpha1", Resource: "vpcservices"}
+	identifier := options.InformerName.WithResource(gvr)
+	tweakListOptions := options.TweakListOptions
+	return cache.NewTypedSharedIndexInformer[*apivpcv1alpha1.VPCService](cache.NewSharedIndexInformerWithOptions(
 		cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
-			ListFunc: func(options v1.ListOptions) (runtime.Object, error) {
+			ListFunc: func(opts v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.VpcV1alpha1().VPCServices().List(context.Background(), options)
+				return client.VpcV1alpha1().VPCServices().List(context.Background(), opts)
 			},
-			WatchFunc: func(options v1.ListOptions) (watch.Interface, error) {
+			WatchFunc: func(opts v1.ListOptions) (watch.Interface, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.VpcV1alpha1().VPCServices().Watch(context.Background(), options)
+				return client.VpcV1alpha1().VPCServices().Watch(context.Background(), opts)
 			},
-			ListWithContextFunc: func(ctx context.Context, options v1.ListOptions) (runtime.Object, error) {
+			ListWithContextFunc: func(ctx context.Context, opts v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.VpcV1alpha1().VPCServices().List(ctx, options)
+				return client.VpcV1alpha1().VPCServices().List(ctx, opts)
 			},
-			WatchFuncWithContext: func(ctx context.Context, options v1.ListOptions) (watch.Interface, error) {
+			WatchFuncWithContext: func(ctx context.Context, opts v1.ListOptions) (watch.Interface, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.VpcV1alpha1().VPCServices().Watch(ctx, options)
+				return client.VpcV1alpha1().VPCServices().Watch(ctx, opts)
 			},
 		}, client),
 		&apivpcv1alpha1.VPCService{},
-		resyncPeriod,
-		indexers,
-	)
+		cache.SharedIndexInformerOptions{
+			ResyncPeriod: options.ResyncPeriod,
+			Indexers:     options.Indexers,
+			Identifier:   identifier,
+		},
+	))
 }
 
 func (f *vPCServiceInformer) defaultInformer(client versioned.Interface, resyncPeriod time.Duration) cache.SharedIndexInformer {
-	return NewFilteredVPCServiceInformer(client, resyncPeriod, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, f.tweakListOptions)
+	return NewTypedVPCServiceInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, InformerName: f.factory.InformerName(), TweakListOptions: f.tweakListOptions})
 }
 
 func (f *vPCServiceInformer) Informer() cache.SharedIndexInformer {
-	return f.factory.InformerFor(&apivpcv1alpha1.VPCService{}, f.defaultInformer)
+	return f.TypedInformer()
+}
+
+func (f *vPCServiceInformer) TypedInformer() VPCServiceIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apivpcv1alpha1.VPCService](f.factory.InformerFor(&apivpcv1alpha1.VPCService{}, f.defaultInformer))
 }
 
 func (f *vPCServiceInformer) Lister() vpcv1alpha1.VPCServiceLister {
 	return vpcv1alpha1.NewVPCServiceLister(f.Informer().GetIndexer())
+}
+
+// ToTypedVPCServiceInformer converts an untyped informer into a TypedVPCServiceInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *VPCService. If that is not the case, calling type-safe methods of the returned
+// TypedVPCServiceInformer leads to runtime panics. A safer alternative is to pass
+// around a TypedVPCServiceInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToTypedVPCServiceInformer(informer VPCServiceInformer) TypedVPCServiceInformer {
+	if informer, ok := informer.(TypedVPCServiceInformer); ok {
+		return informer
+	}
+	return &vPCServiceTypedInformerAdapter{informer}
+}
+
+type vPCServiceTypedInformerAdapter struct {
+	VPCServiceInformer
+}
+
+func (a *vPCServiceTypedInformerAdapter) TypedInformer() VPCServiceIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apivpcv1alpha1.VPCService](a.Informer())
+}
+
+// ToVPCServiceIndexInformer converts an untyped informer into a VPCServiceIndexInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *VPCService. If that is not the case, calling type-safe methods of the returned
+// VPCServiceIndexInformer leads to runtime panics. A safer alternative is to pass
+// around a VPCServiceIndexInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToVPCServiceIndexInformer(informer cache.SharedIndexInformer) VPCServiceIndexInformer {
+	if informer, ok := informer.(VPCServiceIndexInformer); ok {
+		return informer
+	}
+	return cache.NewTypedSharedIndexInformer[*apivpcv1alpha1.VPCService](informer)
 }

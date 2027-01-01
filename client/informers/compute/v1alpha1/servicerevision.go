@@ -27,16 +27,45 @@ import (
 	versioned "github.com/apoxy-dev/apoxy/client/versioned"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	runtime "k8s.io/apimachinery/pkg/runtime"
+	schema "k8s.io/apimachinery/pkg/runtime/schema"
 	watch "k8s.io/apimachinery/pkg/watch"
 	cache "k8s.io/client-go/tools/cache"
 )
 
 // ServiceRevisionInformer provides access to a shared informer and lister for
-// ServiceRevisions.
+// ServiceRevisions. Prefer using the type-safe variant (see [TypedServiceRevisionInformer]).
 type ServiceRevisionInformer interface {
 	Informer() cache.SharedIndexInformer
 	Lister() computev1alpha1.ServiceRevisionLister
 }
+
+// TypedServiceRevisionInformer provides access to a shared informer and lister for
+// ServiceRevisions, including the type-safe TypedInformer variant.
+// It is a superset of ServiceRevisionInformer.
+type TypedServiceRevisionInformer interface {
+	Informer() cache.SharedIndexInformer
+	TypedInformer() ServiceRevisionIndexInformer
+	Lister() computev1alpha1.ServiceRevisionLister
+}
+
+// ServiceRevisionIndexInformer is a wrapper around the underlying [cache.SharedIndexInformer]
+// with type-safe variants of several methods.
+type ServiceRevisionIndexInformer cache.TypedSharedIndexInformer[*apicomputev1alpha1.ServiceRevision]
+
+// ServiceRevisionHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerFuncs] for ServiceRevision.
+type ServiceRevisionHandlerFuncs = cache.TypedResourceEventHandlerFuncs[*apicomputev1alpha1.ServiceRevision]
+
+// ServiceRevisionDetailedHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerDetailedFuncs] for ServiceRevision.
+type ServiceRevisionDetailedHandlerFuncs = cache.TypedResourceEventHandlerDetailedFuncs[*apicomputev1alpha1.ServiceRevision]
+
+// ServiceRevisionFilteringHandler is a specialization of [cache.TypedFilteringResourceEventHandler] for ServiceRevision.
+type ServiceRevisionFilteringHandler = cache.TypedFilteringResourceEventHandler[*apicomputev1alpha1.ServiceRevision]
+
+// ServiceRevisionIndexers is a specialization of [cache.TypedIndexers] for ServiceRevision.
+type ServiceRevisionIndexers = cache.TypedIndexers[*apicomputev1alpha1.ServiceRevision]
+
+// DeletedServiceRevision is a specialization of [cache.DeletedObject] for ServiceRevision.
+type DeletedServiceRevision = cache.DeletedObject[*apicomputev1alpha1.ServiceRevision]
 
 type serviceRevisionInformer struct {
 	factory          internalinterfaces.SharedInformerFactory
@@ -46,55 +75,132 @@ type serviceRevisionInformer struct {
 // NewServiceRevisionInformer constructs a new informer for ServiceRevision type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedServiceRevisionInformer]).
 func NewServiceRevisionInformer(client versioned.Interface, resyncPeriod time.Duration, indexers cache.Indexers) cache.SharedIndexInformer {
-	return NewFilteredServiceRevisionInformer(client, resyncPeriod, indexers, nil)
+	return NewServiceRevisionInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers})
+}
+
+// NewTypedServiceRevisionInformer constructs a new informer for ServiceRevision type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedServiceRevisionInformer(client versioned.Interface, resyncPeriod time.Duration, indexers ServiceRevisionIndexers) ServiceRevisionIndexInformer {
+	return NewTypedServiceRevisionInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers)})
 }
 
 // NewFilteredServiceRevisionInformer constructs a new informer for ServiceRevision type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedFilteredServiceRevisionInformer]).
 func NewFilteredServiceRevisionInformer(client versioned.Interface, resyncPeriod time.Duration, indexers cache.Indexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) cache.SharedIndexInformer {
-	return cache.NewSharedIndexInformer(
+	return NewTypedServiceRevisionInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers, TweakListOptions: tweakListOptions})
+}
+
+// NewTypedFilteredServiceRevisionInformer constructs a new informer for ServiceRevision type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedFilteredServiceRevisionInformer(client versioned.Interface, resyncPeriod time.Duration, indexers ServiceRevisionIndexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) ServiceRevisionIndexInformer {
+	return NewTypedServiceRevisionInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers), TweakListOptions: tweakListOptions})
+}
+
+// NewServiceRevisionInformerWithOptions constructs a new informer for ServiceRevision type with additional options.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedServiceRevisionInformerWithOptions]).
+func NewServiceRevisionInformerWithOptions(client versioned.Interface, options internalinterfaces.InformerOptions) cache.SharedIndexInformer {
+	return NewTypedServiceRevisionInformerWithOptions(client, options)
+}
+
+// NewTypedServiceRevisionInformerWithOptions constructs a new informer for ServiceRevision type with additional options.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedServiceRevisionInformerWithOptions(client versioned.Interface, options internalinterfaces.InformerOptions) ServiceRevisionIndexInformer {
+	gvr := schema.GroupVersionResource{Group: "compute.apoxy.dev", Version: "v1alpha1", Resource: "servicerevisions"}
+	identifier := options.InformerName.WithResource(gvr)
+	tweakListOptions := options.TweakListOptions
+	return cache.NewTypedSharedIndexInformer[*apicomputev1alpha1.ServiceRevision](cache.NewSharedIndexInformerWithOptions(
 		cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
-			ListFunc: func(options v1.ListOptions) (runtime.Object, error) {
+			ListFunc: func(opts v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.ComputeV1alpha1().ServiceRevisions().List(context.Background(), options)
+				return client.ComputeV1alpha1().ServiceRevisions().List(context.Background(), opts)
 			},
-			WatchFunc: func(options v1.ListOptions) (watch.Interface, error) {
+			WatchFunc: func(opts v1.ListOptions) (watch.Interface, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.ComputeV1alpha1().ServiceRevisions().Watch(context.Background(), options)
+				return client.ComputeV1alpha1().ServiceRevisions().Watch(context.Background(), opts)
 			},
-			ListWithContextFunc: func(ctx context.Context, options v1.ListOptions) (runtime.Object, error) {
+			ListWithContextFunc: func(ctx context.Context, opts v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.ComputeV1alpha1().ServiceRevisions().List(ctx, options)
+				return client.ComputeV1alpha1().ServiceRevisions().List(ctx, opts)
 			},
-			WatchFuncWithContext: func(ctx context.Context, options v1.ListOptions) (watch.Interface, error) {
+			WatchFuncWithContext: func(ctx context.Context, opts v1.ListOptions) (watch.Interface, error) {
 				if tweakListOptions != nil {
-					tweakListOptions(&options)
+					tweakListOptions(&opts)
 				}
-				return client.ComputeV1alpha1().ServiceRevisions().Watch(ctx, options)
+				return client.ComputeV1alpha1().ServiceRevisions().Watch(ctx, opts)
 			},
 		}, client),
 		&apicomputev1alpha1.ServiceRevision{},
-		resyncPeriod,
-		indexers,
-	)
+		cache.SharedIndexInformerOptions{
+			ResyncPeriod: options.ResyncPeriod,
+			Indexers:     options.Indexers,
+			Identifier:   identifier,
+		},
+	))
 }
 
 func (f *serviceRevisionInformer) defaultInformer(client versioned.Interface, resyncPeriod time.Duration) cache.SharedIndexInformer {
-	return NewFilteredServiceRevisionInformer(client, resyncPeriod, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, f.tweakListOptions)
+	return NewTypedServiceRevisionInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, InformerName: f.factory.InformerName(), TweakListOptions: f.tweakListOptions})
 }
 
 func (f *serviceRevisionInformer) Informer() cache.SharedIndexInformer {
-	return f.factory.InformerFor(&apicomputev1alpha1.ServiceRevision{}, f.defaultInformer)
+	return f.TypedInformer()
+}
+
+func (f *serviceRevisionInformer) TypedInformer() ServiceRevisionIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apicomputev1alpha1.ServiceRevision](f.factory.InformerFor(&apicomputev1alpha1.ServiceRevision{}, f.defaultInformer))
 }
 
 func (f *serviceRevisionInformer) Lister() computev1alpha1.ServiceRevisionLister {
 	return computev1alpha1.NewServiceRevisionLister(f.Informer().GetIndexer())
+}
+
+// ToTypedServiceRevisionInformer converts an untyped informer into a TypedServiceRevisionInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *ServiceRevision. If that is not the case, calling type-safe methods of the returned
+// TypedServiceRevisionInformer leads to runtime panics. A safer alternative is to pass
+// around a TypedServiceRevisionInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToTypedServiceRevisionInformer(informer ServiceRevisionInformer) TypedServiceRevisionInformer {
+	if informer, ok := informer.(TypedServiceRevisionInformer); ok {
+		return informer
+	}
+	return &serviceRevisionTypedInformerAdapter{informer}
+}
+
+type serviceRevisionTypedInformerAdapter struct {
+	ServiceRevisionInformer
+}
+
+func (a *serviceRevisionTypedInformerAdapter) TypedInformer() ServiceRevisionIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apicomputev1alpha1.ServiceRevision](a.Informer())
+}
+
+// ToServiceRevisionIndexInformer converts an untyped informer into a ServiceRevisionIndexInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *ServiceRevision. If that is not the case, calling type-safe methods of the returned
+// ServiceRevisionIndexInformer leads to runtime panics. A safer alternative is to pass
+// around a ServiceRevisionIndexInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToServiceRevisionIndexInformer(informer cache.SharedIndexInformer) ServiceRevisionIndexInformer {
+	if informer, ok := informer.(ServiceRevisionIndexInformer); ok {
+		return informer
+	}
+	return cache.NewTypedSharedIndexInformer[*apicomputev1alpha1.ServiceRevision](informer)
 }

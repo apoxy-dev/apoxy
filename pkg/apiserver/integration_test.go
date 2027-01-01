@@ -20,6 +20,8 @@ import (
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/apiserver/pkg/admission"
 	kuser "k8s.io/apiserver/pkg/authentication/user"
+	"k8s.io/apiserver/pkg/authorization/authorizer"
+	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 
 	"github.com/apoxy-dev/apoxy/api/resource"
@@ -80,6 +82,7 @@ func TestAPIServerIntegrationReadyzAndHealthz(t *testing.T) {
 
 	assertHTTPStatus(t, srv.http, "https://"+srv.addr+"/readyz", http.StatusOK)
 	assertHTTPStatus(t, srv.http, "https://"+srv.addr+"/healthz", http.StatusOK)
+	assertHTTPStatus(t, srv.http, "https://"+srv.addr+"/statusz", http.StatusNotFound)
 }
 
 func TestAPIServerIntegrationDomainRecordCRUDAndSQLite(t *testing.T) {
@@ -197,6 +200,34 @@ func TestAPIServerIntegrationSimpleAuth(t *testing.T) {
 	require.Contains(t, identity.groups, kuser.AllUnauthenticated)
 }
 
+func TestAPIServerIntegrationImpersonation(t *testing.T) {
+	// If we deny all impersonation verbs, this test can pass even if
+	// Kubernetes never checks "impersonate".
+	denyImpersonate := authorizer.AuthorizerFunc(func(_ context.Context, attrs authorizer.Attributes) (authorizer.Decision, string, error) {
+		if attrs.GetVerb() == "impersonate" {
+			return authorizer.DecisionDeny, "impersonation is not permitted", nil
+		}
+		return authorizer.DecisionNoOpinion, "", nil
+	})
+	srv := startTestServer(t, WithSimpleAuth(), WithAuthorizer(denyImpersonate))
+	t.Cleanup(srv.cancel)
+
+	cfg := NewClientConfig(
+		WithClientHost(srv.addr),
+		WithTransportWrapper(auth.NewTransportWrapperFunc("integration-user", nil, nil)),
+	)
+	clientset, err := a3yclient.NewForConfig(cfg)
+	require.NoError(t, err)
+	_, err = clientset.CoreV1alpha3().DomainRecords().List(t.Context(), metav1.ListOptions{})
+	require.NoError(t, err)
+
+	cfg.Impersonate = rest.ImpersonationConfig{UserName: "other-user"}
+	clientset, err = a3yclient.NewForConfig(cfg)
+	require.NoError(t, err)
+	_, err = clientset.CoreV1alpha3().DomainRecords().List(t.Context(), metav1.ListOptions{})
+	require.ErrorContains(t, err, "impersonation is not permitted")
+}
+
 func TestAPIServerIntegrationDomainRecordDefaultingAndValidation(t *testing.T) {
 	srv := startTestServer(t)
 	t.Cleanup(srv.cancel)
@@ -298,6 +329,45 @@ func TestAPIServerIntegrationNamespaceWatch(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, list.Items, 1)
 	require.Equal(t, "ns-a", list.Items[0].Namespace)
+}
+
+func TestAPIServerIntegrationUnreadableObjectDelete(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "apiserver.db")
+	srv := startTestServer(t, WithSimpleAuth(), WithSQLitePath(dbPath))
+	t.Cleanup(srv.cancel)
+
+	const name = "broken.example.com--a"
+	records := newClientset(t, srv.addr).CoreV1alpha3().DomainRecords()
+	_, err := records.Create(t.Context(), &corev1alpha3.DomainRecord{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: corev1alpha3.DomainRecordSpec{
+			Name: "broken.example.com",
+			Target: corev1alpha3.DomainRecordTarget{
+				DNS: &corev1alpha3.DomainRecordTargetDNS{A: []string{"192.0.2.10"}},
+			},
+		},
+	}, metav1.CreateOptions{})
+	require.NoError(t, err)
+
+	db, err := sql.Open("sqlite3", dbPath)
+	require.NoError(t, err)
+	defer db.Close()
+	result, err := db.Exec("UPDATE kine SET value = '{broken' WHERE name LIKE '%/' || ?", name)
+	require.NoError(t, err)
+	changed, err := result.RowsAffected()
+	require.NoError(t, err)
+	require.EqualValues(t, 1, changed)
+
+	err = records.Delete(t.Context(), name, metav1.DeleteOptions{
+		IgnoreStoreReadErrorWithClusterBreakingPotential: ptr.To(true),
+	})
+	// A failure before the server reads the record would also leave
+	// no deletion row in Kine.
+	require.ErrorContains(t, err, "json parse error")
+	// Kine records each deletion in a new row. The original row can remain.
+	var deletes int
+	require.NoError(t, db.QueryRow("SELECT count(*) FROM kine WHERE deleted = 1 AND name LIKE '%/' || ?", name).Scan(&deletes))
+	require.Zero(t, deletes)
 }
 
 func startTestServer(t *testing.T, opts ...Option) *testServer {

@@ -24,9 +24,9 @@ import (
 // Interface provides access to all the informers in this group version.
 type Interface interface {
 	// EdgeFunctions returns a EdgeFunctionInformer.
-	EdgeFunctions() EdgeFunctionInformer
+	EdgeFunctions() TypedEdgeFunctionInformer
 	// EdgeFunctionRevisions returns a EdgeFunctionRevisionInformer.
-	EdgeFunctionRevisions() EdgeFunctionRevisionInformer
+	EdgeFunctionRevisions() TypedEdgeFunctionRevisionInformer
 }
 
 type version struct {
@@ -40,12 +40,12 @@ func New(f internalinterfaces.SharedInformerFactory, namespace string, tweakList
 	return &version{factory: f, namespace: namespace, tweakListOptions: tweakListOptions}
 }
 
-// EdgeFunctions returns a EdgeFunctionInformer.
-func (v *version) EdgeFunctions() EdgeFunctionInformer {
+// EdgeFunctions returns a TypedEdgeFunctionInformer.
+func (v *version) EdgeFunctions() TypedEdgeFunctionInformer {
 	return &edgeFunctionInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
-// EdgeFunctionRevisions returns a EdgeFunctionRevisionInformer.
-func (v *version) EdgeFunctionRevisions() EdgeFunctionRevisionInformer {
+// EdgeFunctionRevisions returns a TypedEdgeFunctionRevisionInformer.
+func (v *version) EdgeFunctionRevisions() TypedEdgeFunctionRevisionInformer {
 	return &edgeFunctionRevisionInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }

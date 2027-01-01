@@ -2,7 +2,6 @@ package apiserver
 
 import (
 	"context"
-	"database/sql"
 	"io"
 	"net"
 	"net/http"
@@ -15,8 +14,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apiserver/pkg/features"
 	"k8s.io/apiserver/pkg/storage"
 	etcdfeature "k8s.io/apiserver/pkg/storage/feature"
+	utilfeature "k8s.io/apiserver/pkg/util/feature"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/dynamic/dynamicinformer"
 	clientfeatures "k8s.io/client-go/features"
@@ -122,20 +123,12 @@ func collectionPath(kind resource.Object) string {
 }
 
 // waitForStreaming avoids a race with the etcd version check.
-// The API server rejects WatchList requests until the check succeeds.
-// Kine must read the database size from dbstat to report the etcd version.
-func waitForStreaming(t *testing.T) bool {
-	db, err := sql.Open("sqlite3", ":memory:")
-	require.NoError(t, err)
-	defer db.Close()
-	if _, err := db.Exec("SELECT name FROM dbstat"); err != nil {
-		t.Logf("This server refuses WatchList streaming: %v", err)
-		return false
-	}
+// Until the API server confirms support for watch progress, it rejects
+// WatchList requests.
+func waitForStreaming(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return etcdfeature.DefaultFeatureSupportChecker.Supports(storage.RequestWatchProgress)
 	}, 10*time.Second, 10*time.Millisecond, "the server does not support WatchList streaming")
-	return true
 }
 
 // TestAPIServerIntegrationInformersSync counts requests because HasSynced
@@ -146,6 +139,7 @@ func TestAPIServerIntegrationInformersSync(t *testing.T) {
 	kinds := defaultResources()
 	srv := startTestServer(t, func(o *options) { o.resources = kinds })
 	t.Cleanup(srv.cancel)
+	require.False(t, utilfeature.DefaultFeatureGate.Enabled(features.EtcdRangeStream))
 
 	clientset := newClientset(t, srv.addr)
 	_, err := clientset.CoreV1alpha3().DomainRecords().Create(t.Context(), testDomainRecord("one"), metav1.CreateOptions{})
@@ -154,10 +148,7 @@ func TestAPIServerIntegrationInformersSync(t *testing.T) {
 		&corev1alpha.SecretStore{ObjectMeta: metav1.ObjectMeta{Name: "one"}}, metav1.CreateOptions{})
 	require.NoError(t, err)
 
-	wantLists := 1
-	if waitForStreaming(t) {
-		wantLists = 0
-	}
+	waitForStreaming(t)
 	for name, start := range informerStarters {
 		t.Run(name, func(t *testing.T) {
 			cfg := NewClientConfig(WithClientHost(srv.addr))
@@ -170,7 +161,7 @@ func TestAPIServerIntegrationInformersSync(t *testing.T) {
 				require.Eventually(t, started[i].HasSynced, 20*time.Second, 20*time.Millisecond, "%s did not sync", path)
 				streams, lists, _ := requests.counts(path)
 				require.Equal(t, 1, streams, "WatchList requests of %s", path)
-				require.Equal(t, wantLists, lists, "List requests of %s", path)
+				require.Zero(t, lists, "List requests of %s", path)
 			}
 		})
 	}
